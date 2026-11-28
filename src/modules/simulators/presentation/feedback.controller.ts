@@ -19,9 +19,10 @@ export class FeedbackController {
   constructor(private readonly service: FeedbackService) {}
 
   @Post() @HttpCode(200) @Header('Cache-Control', 'no-store')
-  @ApiOperation({ summary: 'Pide la retroalimentación de una respuesta propia.', description: 'Es cualitativa, generada por IA y sin calificación. Una ya completada se devuelve sin generarla de nuevo. Máximo tres por caso.' })
+  @ApiOperation({ summary: 'Pide la retroalimentación de una respuesta propia.', description: 'Es cualitativa, generada por IA y sin calificación. La respuesta del estudiante se envía al proveedor (Gemini). Una ya completada se devuelve sin generarla de nuevo. Máximo tres por caso y cinco intentos cada diez minutos.' })
   @ApiOkResponse({ description: `${feedback}.` })
   @ApiResponse({ status: 409, description: 'Ya se está generando, el caso cambió o no ofrece IA.' })
+  @ApiResponse({ status: 429, description: 'Demasiados intentos en poco tiempo.' })
   request(@CurrentUser() user: AuthenticatedUser, @Param() params: AnswerParams) { return this.service.request(user.id, params.respuestaId); }
 
   @Get() @Header('Cache-Control', 'no-store')

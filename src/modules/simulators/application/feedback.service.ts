@@ -1,10 +1,11 @@
-import { BadRequestException, ConflictException, ForbiddenException, HttpException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { ClientSession, Connection, Model, Types } from 'mongoose';
 import { ModuleAccessService } from '../../module-access/application/module-access.service';
 import { hasUniqueIndex } from '../../progress/infrastructure/lesson-progress-indexes';
 import { Feedback, FEEDBACK_STALE_MS, Generation, MAX_FEEDBACK_PER_CASE, validFeedback, validGeneration } from '../domain/feedback';
 import { Simulator, SimulatorResponse, validSimulator, validSimulatorResponse } from '../domain/simulator';
+import { FeedbackAttempts } from './feedback-attempts';
 import { FeedbackGenerator } from './feedback-generator';
 
 /** A generation this request owns: its record and the moment it took it. */
@@ -25,7 +26,8 @@ export class FeedbackService {
     @InjectModel('Simulador') private readonly simulators: Model<Simulator>,
     @InjectModel('RespuestaSimulador') private readonly responses: Model<SimulatorResponse>,
     @InjectModel('RetroalimentacionIA') private readonly feedback: Model<Feedback>,
-    private readonly access: ModuleAccessService, private readonly generator: FeedbackGenerator) {}
+    private readonly access: ModuleAccessService, private readonly generator: FeedbackGenerator,
+    private readonly attempts: FeedbackAttempts) {}
 
   private async controlled<T>(action: () => Promise<T>): Promise<T> {
     try { return await action(); }
@@ -87,6 +89,10 @@ export class FeedbackService {
       if (!this.generator.configured) throw new ServiceUnavailableException('La retroalimentación con IA todavía no está disponible.');
       const claim = await this.claim(answer._id, existing?._id);
       await this.enforceLimit(usuarioId, simulator._id, claim);
+      if (!this.attempts.take(usuarioId.toHexString())) {
+        await this.release(claim);
+        throw new HttpException('Demasiados intentos de retroalimentación. Espera unos minutos.', HttpStatus.TOO_MANY_REQUESTS);
+      }
       let generation: Generation;
       try {
         generation = await this.generator.generate({ contexto: simulator.contexto, consigna: simulator.consigna, decision: answer.decision });
@@ -129,9 +135,13 @@ export class FeedbackService {
     const used = await this.feedback.countDocuments({ respuestaSimuladorId: { $in: answers.map((a) => a._id) },
       $or: [{ estado: 'completada' }, { estado: 'procesando', generadoEn: { $gte: new Date(Date.now() - FEEDBACK_STALE_MS) } }] });
     if (used <= MAX_FEEDBACK_PER_CASE) return;
+    await this.release(claim);
+    throw new ForbiddenException('Límite de tres retroalimentaciones para este caso agotado.');
+  }
+  /** Gives back a claim that will not be used, leaving the record as it was. */
+  private async release(claim: Claim): Promise<void> {
     if (claim.created) await this.feedback.deleteOne(this.owned(claim));
     else await this.feedback.updateOne(this.owned(claim), { $set: { estado: 'error' } }, { runValidators: true });
-    throw new ForbiddenException('Límite de tres retroalimentaciones para este caso agotado.');
   }
 
   private async transaction<T>(action: (session: ClientSession) => Promise<T>): Promise<T> {

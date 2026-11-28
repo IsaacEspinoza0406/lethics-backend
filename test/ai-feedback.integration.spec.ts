@@ -8,18 +8,22 @@ import request from 'supertest';
 import { configureApp } from '../src/configure-app';
 import { AccessTokenService } from '../src/infrastructure/security/access-token.service';
 import { ModuleProgressPort } from '../src/modules/module-access/application/module-progress';
-import { FeedbackCase, FeedbackGenerator, UnconfiguredFeedbackGenerator } from '../src/modules/simulators/application/feedback-generator';
+import { FEEDBACK_CALLS_PER_WINDOW, FEEDBACK_WINDOW_MS, FeedbackAttempts } from '../src/modules/simulators/application/feedback-attempts';
+import { FeedbackCase, FeedbackGenerator } from '../src/modules/simulators/application/feedback-generator';
 import { FEEDBACK_STALE_MS, Generation } from '../src/modules/simulators/domain/feedback';
 import { SimulatorsModule } from '../src/modules/simulators/simulators.module';
 import { optionalMongoTestScope } from './integration-isolation';
 import { courseFixture, lessonFixture, moduleFixture } from './learning-fixtures';
 import { simulatorFixture } from './simulators-fixtures';
 
-describe('Proveedor de IA sin configurar', () => {
-  it('no está disponible ni inventa una retroalimentación', async () => {
-    const generator = new UnconfiguredFeedbackGenerator();
-    expect(generator.configured).toBe(false);
-    await expect(generator.generate({ contexto: 'c', consigna: 'k', decision: 'd' })).rejects.toThrow('sin configurar');
+describe('Intentos por estudiante', () => {
+  it('permite un número fijo por ventana, por estudiante, y se recupera al pasar el tiempo', () => {
+    const attempts = new FeedbackAttempts();
+    for (let i = 0; i < FEEDBACK_CALLS_PER_WINDOW; i++) expect(attempts.take('a', 1000 + i)).toBe(true);
+    expect(attempts.take('a', 2000)).toBe(false);
+    expect(attempts.take('b', 2000)).toBe(true);
+    expect(attempts.take('a', 1000 + FEEDBACK_WINDOW_MS)).toBe(true);
+    expect(attempts.take('a', 1000 + FEEDBACK_WINDOW_MS)).toBe(false);
   });
 });
 
@@ -32,6 +36,7 @@ const scope = optionalMongoTestScope(process.env.LETHICS_IDENTITY_TEST_URI, 'ops
   const progress = { completedModules: jest.fn(async (): Promise<readonly string[]> => []) };
   const ok = async (input: Readonly<FeedbackCase>): Promise<Generation> => ({ analisis: `Análisis sintético de ${input.decision.length} caracteres.`, modelo: 'modelo-sintetico' });
   const generator = { configured: true, generate: jest.fn(ok) };
+  let attempts = new FeedbackAttempts();
   @Global()
   @Module({ providers: [{ provide: getConnectionToken(), useFactory: () => connection }], exports: [getConnectionToken()] })
   class TemporaryConnectionModule {}
@@ -49,7 +54,8 @@ const scope = optionalMongoTestScope(process.env.LETHICS_IDENTITY_TEST_URI, 'ops
     const settings = { NODE_ENV: 'test', AUTH_HTTP_ENABLED: false, JWT_ACCESS_SECRET_BASE64: randomBytes(32).toString('base64'), JWT_ACCESS_ISSUER: 'feedback-test', JWT_ACCESS_AUDIENCE: 'feedback-test', JWT_ACCESS_TTL_SECONDS: 900,
       VERIFICATION_CODE_HMAC_KEY_BASE64: randomBytes(32).toString('base64'), RATE_LIMIT_HMAC_KEY_BASE64: randomBytes(32).toString('base64'), VERIFICATION_ACCOUNT_FAILURES_PER_HOUR: 20, VERIFICATION_ACCOUNT_EMISSIONS_PER_HOUR: 5 };
     const module = await Test.createTestingModule({ imports: [TemporaryConnectionModule, ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true, load: [() => settings] }), SimulatorsModule] })
-      .overrideProvider(ModuleProgressPort).useValue(progress).overrideProvider(FeedbackGenerator).useValue(generator).compile();
+      .overrideProvider(ModuleProgressPort).useValue(progress).overrideProvider(FeedbackGenerator).useValue(generator)
+      .overrideProvider(FeedbackAttempts).useValue({ take: (id: string) => attempts.take(id) }).compile();
     app = module.createNestApplication(); configureApp(app); await app.init();
     const tokens = app.get(AccessTokenService);
     access = tokens.sign(user.toString()); otherAccess = tokens.sign(other.toString()); otherRoleAccess = tokens.sign(otherRole.toString());
@@ -57,7 +63,7 @@ const scope = optionalMongoTestScope(process.env.LETHICS_IDENTITY_TEST_URI, 'ops
   afterAll(async () => {
     try { if (app) await app.close(); } finally { try { await scope?.close(); } finally { try { if (connection) await connection.close(); } finally { spies.forEach((spy) => spy.mockRestore()); } } }
   });
-  beforeEach(() => { generator.configured = true; generator.generate.mockReset(); generator.generate.mockImplementation(ok); });
+  beforeEach(() => { attempts = new FeedbackAttempts(); generator.configured = true; generator.generate.mockReset(); generator.generate.mockImplementation(ok); });
 
   const server = () => request(app.getHttpServer());
   const path = (answer: Types.ObjectId | string) => `/api/v1/respuestas-simulador/${answer}/retroalimentacion`;
@@ -168,6 +174,18 @@ const scope = optionalMongoTestScope(process.env.LETHICS_IDENTITY_TEST_URI, 'ops
     const completed = await raw('retroalimentaciones_ia').countDocuments({ respuestaSimuladorId: { $in: [answer, ...others] }, estado: 'completada' });
     expect(completed).toBeLessThanOrEqual(3);
     expect(await raw('retroalimentaciones_ia').countDocuments({ respuestaSimuladorId: { $in: others }, estado: 'procesando' })).toBe(0);
+  });
+
+  it('limita los intentos fallidos seguidos para proteger la cuota', async () => {
+    const s = await scenario(), answer = await s.answer();
+    generator.generate.mockRejectedValue(new Error('fallo'));
+    for (let i = 0; i < FEEDBACK_CALLS_PER_WINDOW; i++) await ask(answer).expect(503);
+    await ask(answer).expect(429);
+    expect(await stored(answer)).toMatchObject([{ estado: 'error' }]);
+    const fresh = await s.answer();
+    await ask(fresh).expect(429);
+    expect(await stored(fresh)).toHaveLength(0);
+    expect(generator.generate).toHaveBeenCalledTimes(FEEDBACK_CALLS_PER_WINDOW);
   });
 
   it('retoma una generación abandonada, pero no una reciente', async () => {
