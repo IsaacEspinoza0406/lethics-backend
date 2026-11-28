@@ -40,7 +40,7 @@ describe('SimulatorsService', () => {
   const activity = lessonFixture(module._id, 9, { secciones: [{ tipo: 'parrafo', texto: 'x' }, { tipo: 'recurso', recurso: 'simulador' }] });
   const simulators = { findOne: jest.fn(), find: jest.fn() }, responses = { create: jest.fn(), find: jest.fn() };
   const content = { activeLessons: jest.fn() }, access = { openModule: jest.fn() };
-  const progress = { assertStorage: jest.fn(), markCompleted: jest.fn() };
+  const progress = { assertCompletionStorage: jest.fn(), markCompleted: jest.fn() };
   const collections = jest.fn();
   const session = { withTransaction: jest.fn(), endSession: jest.fn() };
   const connection = { readyState: 1, db: { listCollections: () => ({ toArray: collections }) }, startSession: jest.fn() };
@@ -93,7 +93,7 @@ describe('SimulatorsService', () => {
   });
   it.each([
     ['sin la colección de respuestas', () => collections.mockResolvedValue([])],
-    ['progreso sin preparar', () => progress.assertStorage.mockRejectedValue(new Error('sin índice'))],
+    ['progreso sin preparar', () => progress.assertCompletionStorage.mockRejectedValue(new Error('sin índice'))],
     ['fallo de escritura', () => responses.create.mockRejectedValue(new Error('mongodb://secreto'))],
     ['caso incompatible', () => simulators.findOne.mockReturnValue({ lean: async () => ({ ...simulator, contexto: '' }) })],
   ])('%s: 503 sanitizado', async (_name, arrange) => {

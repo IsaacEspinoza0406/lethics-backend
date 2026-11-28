@@ -12,6 +12,7 @@ import { AssessmentsService } from '../src/modules/assessments/application/asses
 import { ProjectsService } from '../src/modules/projects/application/projects.service';
 import { LearningModule } from '../src/modules/learning/learning.module';
 import { LessonBlock } from '../src/modules/learning/domain/learning';
+import { localDate } from '../src/modules/progress/domain/streak';
 import { ProgressModule } from '../src/modules/progress/progress.module';
 import { SimulatorsModule } from '../src/modules/simulators/simulators.module';
 import { assessmentAnswers, assessmentFixture } from './assessment-fixtures';
@@ -34,7 +35,9 @@ const scope = optionalMongoTestScope(process.env.LETHICS_IDENTITY_TEST_URI, 'ops
   beforeAll(async () => {
     for (const level of ['log', 'error', 'warn', 'debug', 'verbose'] as const) spies.push(jest.spyOn(Logger.prototype, level).mockImplementation((...values: unknown[]) => { logs.push(values.map(String).join(' ')); }));
     const temporary = await scope!.open(); connection = mongoose.createConnection().setClient(temporary.client);
-    for (const name of ['usuarios', 'cursos', 'modulos', 'lecciones', 'simuladores', 'respuestas_simulador', 'progreso_leccion', 'evaluaciones', 'intentos_evaluacion', 'entregas_proyecto']) await temporary.db.createCollection(name);
+    for (const name of ['usuarios', 'cursos', 'modulos', 'lecciones', 'simuladores', 'respuestas_simulador', 'progreso_leccion', 'evaluaciones', 'intentos_evaluacion', 'entregas_proyecto', 'actividad_diaria', 'progreso_curso']) await temporary.db.createCollection(name);
+    await raw('actividad_diaria').createIndex({ usuarioId: 1, fechaLocal: 1 }, { name: 'usuarioId_1_fechaLocal_1', unique: true });
+    await raw('progreso_curso').createIndex({ usuarioId: 1, cursoId: 1 }, { name: 'usuarioId_1_cursoId_1', unique: true });
     await raw('progreso_leccion').createIndex({ usuarioId: 1, leccionId: 1 }, { name: 'usuarioId_1_leccionId_1', unique: true });
     await raw('intentos_evaluacion').createIndex({ usuarioId: 1, solicitudId: 1 }, { name: 'usuarioId_1_solicitudId_1', unique: true });
     await raw('usuarios').insertMany([user, other].map((_id, i) => ({ _id, nombre: 'Sintético', correo: `quiz-progress-${i}@example.test`, rol: 'estudiante', verificadoEn: new Date(), contraseñaHash: 'synthetic-private-password-hash' })));
@@ -184,6 +187,78 @@ const scope = optionalMongoTestScope(process.env.LETHICS_IDENTITY_TEST_URI, 'ops
     const submission = jest.spyOn(app.get(ProjectsService, { strict: false }), 'hasValidSubmission').mockResolvedValue(true);
     try { await get(path).expect(200); await get(path, otherAccess).expect(403); }
     finally { submission.mockRestore(); }
+  });
+  const courseProgress = async (s: Scenario, token = access) => (await get(`cursos/${s.course._id}/progreso`, token).expect(200)).body;
+  const today = () => localDate(new Date());
+  const resetActivity = () => raw('actividad_diaria').deleteMany({});
+
+  it('porcentaje, módulos y racha reflejan solo el avance del estudiante, y repetir no infla la actividad', async () => {
+    const s = await scenario();
+    await resetActivity();
+    expect(await courseProgress(s)).toMatchObject({ estado: 'en_curso', porcentajeGlobal: 0, leccionesCompletadas: 0, totalLecciones: 50, fechaFinalizacion: null,
+      racha: { diasActuales: 0, mejorRacha: 0, zonaHoraria: 'America/Mexico_City' } });
+    await finishFirstNine(s); await submit(s).expect(201);
+    const view = await courseProgress(s);
+    expect(view).toMatchObject({ porcentajeGlobal: 20, leccionesCompletadas: 10, racha: { diasActuales: 1, mejorRacha: 1 } });
+    expect(view.modulos).toMatchObject([{ estado: 'completado', aprobado: false, simulador: true, leccionesCompletadas: 10 },
+      { estado: 'disponible', aprobado: false, simulador: false }, { estado: 'bloqueado' }]);
+    await submit(s, envio(10)).expect(201);
+    await post(`lecciones/${s.lessons[0][0]._id}/completar`).expect(200);
+    await post(`simuladores/${s.simulator._id}/respuestas`, { version: 1, decision: 'Otra decisión.' }).expect(201);
+    expect((await courseProgress(s)).modulos[0]).toMatchObject({ aprobado: true, estado: 'completado' });
+    expect(await raw('actividad_diaria').find({ usuarioId: user }).toArray()).toMatchObject([{ fechaLocal: today(), zonaHoraria: 'America/Mexico_City', leccionesCompletadas: 10 }]);
+    const stored = await raw('progreso_curso').find({ cursoId: s.course._id }).toArray();
+    expect(stored).toMatchObject([{ usuarioId: user, porcentajeGlobal: 20, estado: 'en_curso', fechaFinalizacion: null, racha: { diasActuales: 1, mejorRacha: 1 } }]);
+    expect(await courseProgress(s, otherAccess)).toMatchObject({ porcentajeGlobal: 0, racha: { diasActuales: 0 } });
+  });
+  it('lecciones completadas a la vez cuentan una sola vez cada una', async () => {
+    const s = await scenario();
+    await resetActivity();
+    const paths = s.lessons[0].slice(0, 6).map((lesson) => `lecciones/${lesson._id}/completar`);
+    const responses = await Promise.all([...paths, ...paths].map((path) => post(path)));
+    expect(responses.map((r) => r.status)).toEqual(Array(12).fill(200));
+    expect(await raw('actividad_diaria').find({ usuarioId: user }).toArray()).toMatchObject([{ leccionesCompletadas: 6 }]);
+  });
+  it('la racha suma los días consecutivos anteriores', async () => {
+    const s = await scenario();
+    await resetActivity();
+    const daysAgo = (n: number) => localDate(new Date(Date.now() - n * 86_400_000));
+    await raw('actividad_diaria').insertMany([1, 2, 10, 11, 12, 13].map((n) => ({ usuarioId: user, fechaLocal: daysAgo(n), zonaHoraria: 'America/Mexico_City', leccionesCompletadas: 1, ultimaActividad: new Date() })));
+    expect((await courseProgress(s)).racha).toMatchObject({ diasActuales: 2, mejorRacha: 4 });
+    await post(`lecciones/${s.lessons[0][0]._id}/completar`).expect(200);
+    expect((await courseProgress(s)).racha).toMatchObject({ diasActuales: 3, mejorRacha: 4 });
+  });
+  it('el curso se completa con los cinco módulos y el examen aprobado, y conserva su fecha', async () => {
+    const s = await scenario(5), exam = new Types.ObjectId();
+    await raw('evaluaciones').insertOne({ _id: exam, ...assessmentFixture({ cursoId: s.course._id, moduloId: null, tipo: 'examen_final' }) });
+    for (let i = 0; i < 5; i++) { await finishFirstNine(s, i); await post(`evaluaciones/${s.quizzes[i]}/intentos`, envio(2)).expect(201); }
+    expect(await courseProgress(s)).toMatchObject({ estado: 'en_curso', porcentajeGlobal: 100, fechaFinalizacion: null });
+    const submission = jest.spyOn(app.get(ProjectsService, { strict: false }), 'hasValidSubmission').mockResolvedValue(true);
+    try {
+      await post(`evaluaciones/${exam}/intentos?cursoId=${s.course._id}`, envio(2)).expect(201);
+      expect(await courseProgress(s)).toMatchObject({ estado: 'en_curso' });
+      await post(`evaluaciones/${exam}/intentos?cursoId=${s.course._id}`, envio(10)).expect(201);
+    } finally { submission.mockRestore(); }
+    const finished = await courseProgress(s);
+    expect(finished).toMatchObject({ estado: 'completado', fechaFinalizacion: expect.any(String) });
+    await raw('modulos').updateOne({ _id: s.modules[4]._id }, { $set: { activo: false } });
+    expect(await courseProgress(s)).toMatchObject({ estado: 'completado', fechaFinalizacion: finished.fechaFinalizacion });
+  });
+  it('curso no publicado es 404, sin sesión 401 y sin almacenamiento 503', async () => {
+    const s = await scenario(), path = `cursos/${s.course._id}/progreso`;
+    await server().get(`/api/v1/${path}`).expect(401);
+    await get('cursos/123/progreso').expect(400);
+    await get(`cursos/${new Types.ObjectId()}/progreso`).expect(404);
+    for (const name of ['progreso_curso', 'actividad_diaria']) {
+      await raw(name).rename(`${name}_oculta`);
+      try { await get(path).expect(503); }
+      finally { await raw(`${name}_oculta`).rename(name); }
+    }
+    await raw('actividad_diaria').rename('actividad_oculta');
+    try {
+      await post(`lecciones/${s.lessons[0][0]._id}/completar`).expect(503);
+      expect(await raw('progreso_leccion').countDocuments({ leccionId: s.lessons[0][0]._id })).toBe(0);
+    } finally { await raw('actividad_oculta').rename('actividad_diaria'); }
   });
   it('no filtra datos internos en los registros', () => {
     expect(logs.join('\n')).not.toMatch(/Bearer|contraseña|synthetic-private|Decisión sintética/i);

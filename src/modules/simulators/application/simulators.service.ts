@@ -67,7 +67,7 @@ export class SimulatorsService {
       const usuarioId = this.id(userId), { simulator, module } = await this.openSimulator(userId, simulatorId);
       if (input.version !== simulator.version) throw new ConflictException('El caso cambió. Vuelve a cargarlo antes de responder.');
       await this.responseStorage();
-      await this.progress.assertStorage(true);
+      await this.progress.assertCompletionStorage();
       // Without exactly one destination lesson the answer could not complete it correctly, so nothing is saved.
       const lesson = activityLesson(await this.content.activeLessons(module._id), 'simulador');
       if (!lesson) throw new Error('Lección del simulador mal configurada');

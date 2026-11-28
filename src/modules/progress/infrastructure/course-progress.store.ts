@@ -1,0 +1,37 @@
+import { Injectable } from '@nestjs/common';
+import { InjectConnection, InjectModel } from '@nestjs/mongoose';
+import { Connection, Model, Types } from 'mongoose';
+import { COURSE_PROGRESS_STATES, CourseProgress } from '../domain/course-progress';
+import { hasUniqueIndex } from './lesson-progress-indexes';
+
+type Summary = Pick<CourseProgress, 'modulos' | 'porcentajeGlobal' | 'racha'>;
+
+/** Persistence of `progreso_curso`. The summary is rewritten from the detailed records; completion never reverts. */
+@Injectable()
+export class CourseProgressStore {
+  constructor(@InjectConnection() private readonly connection: Connection,
+    @InjectModel('ProgresoCurso') private readonly records: Model<CourseProgress>) {}
+
+  async assertStorage(): Promise<void> {
+    if (this.connection.readyState !== 1 || !this.connection.db) throw new Error('Sin conexión');
+    const names = await this.connection.db.listCollections({ name: 'progreso_curso' }, { nameOnly: true }).toArray();
+    if (names.length !== 1 || !(await hasUniqueIndex(this.connection.db, 'progreso_curso', ['usuarioId', 'cursoId']))) throw new Error('Almacenamiento sin preparar');
+  }
+  async find(usuarioId: Types.ObjectId, cursoId: Types.ObjectId) {
+    const record = await this.records.findOne({ usuarioId, cursoId }).lean();
+    if (!record) return null;
+    if (!COURSE_PROGRESS_STATES.includes(record.estado) || (record.estado === 'completado') !== (record.fechaFinalizacion instanceof Date)) throw new Error('Progreso de curso incompatible');
+    return record;
+  }
+  /** Saves the summary and, when `completed`, closes the course once, keeping the first completion date. */
+  async save(usuarioId: Types.ObjectId, cursoId: Types.ObjectId, summary: Summary, completed: boolean) {
+    const key = { usuarioId, cursoId };
+    const write = () => this.records.updateOne(key, { $set: summary, $setOnInsert: { estado: 'en_curso', fechaFinalizacion: null } }, { upsert: true, runValidators: true });
+    try { await write(); }
+    catch (error) { if ((error as { code?: unknown }).code !== 11000) throw error; await write(); }
+    if (completed) await this.records.updateOne({ ...key, estado: 'en_curso' }, { $set: { estado: 'completado', fechaFinalizacion: new Date() } }, { runValidators: true });
+    const stored = await this.find(usuarioId, cursoId);
+    if (!stored) throw new Error('Progreso de curso no guardado');
+    return stored;
+  }
+}

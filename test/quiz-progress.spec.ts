@@ -6,7 +6,9 @@ import { AUTHENTICATED_USER } from '../src/modules/auth/access-control';
 import { LessonBlock } from '../src/modules/learning/domain/learning';
 import { QuizModuleProgress } from '../src/modules/progress/application/quiz-module-progress';
 import { StoredAssessmentProgress } from '../src/modules/progress/application/stored-assessment-progress';
+import { coursePercentage } from '../src/modules/progress/domain/course-progress';
 import { moduleCompleted } from '../src/modules/progress/domain/lesson-progress';
+import { localDate, streak } from '../src/modules/progress/domain/streak';
 import { QuizSubmissionInterceptor } from '../src/modules/progress/presentation/quiz-submission.interceptor';
 import { courseFixture, lessonFixture, moduleFixture } from './learning-fixtures';
 
@@ -30,11 +32,29 @@ describe('Regla de módulo completado', () => {
   ])('un módulo con %s nunca cuenta como completado', (_name, list) => expect(moduleCompleted(list, all)).toBe(false));
 });
 
+describe('Racha y porcentaje', () => {
+  it('el día se cuenta en hora del centro de México', () => {
+    expect(localDate(new Date('2026-12-01T05:59:00Z'))).toBe('2026-11-30');
+    expect(localDate(new Date('2026-12-01T06:00:00Z'))).toBe('2026-12-01');
+  });
+  it.each([
+    ['sin actividad', [], 0, 0],
+    ['solo hoy', ['2026-12-01'], 1, 1],
+    ['hasta ayer sigue viva', ['2026-11-29', '2026-11-30'], 2, 2],
+    ['hasta anteayer se perdió', ['2026-11-28', '2026-11-29'], 0, 2],
+    ['un hueco reinicia y conserva la mejor', ['2026-11-20', '2026-11-21', '2026-11-22', '2026-11-30', '2026-12-01'], 2, 3],
+    ['cruza el cambio de año y no repite días', ['2025-12-31', '2026-01-01', '2026-01-01'], 0, 2],
+  ])('%s', (_name, days, diasActuales, mejorRacha) => expect(streak(days, '2026-12-01')).toEqual({ diasActuales, mejorRacha }));
+  it('el porcentaje es sobre 50 lecciones y nunca pasa de 100', () => {
+    expect([0, 1, 10, 50, 60].map(coursePercentage)).toEqual([0, 2, 20, 100, 100]);
+  });
+});
+
 describe('QuizModuleProgress', () => {
   const course = courseFixture(), modules = [1, 2].map((orden) => moduleFixture(course._id, orden)), user = new Types.ObjectId().toHexString();
   const lessons = tenLessons(modules[0]._id);
   const results = { quizResults: jest.fn() }, content = { courseModules: jest.fn(), activeLessons: jest.fn() };
-  const store = { assertStorage: jest.fn(), find: jest.fn(), markCompleted: jest.fn() }, completion = { completedModules: jest.fn() };
+  const store = { assertStorage: jest.fn(), assertCompletionStorage: jest.fn(), find: jest.fn(), markCompleted: jest.fn() }, completion = { completedModules: jest.fn() };
   const service = () => new QuizModuleProgress(results as never, content as never, store as never, completion as never);
 
   beforeEach(() => {
@@ -53,7 +73,7 @@ describe('QuizModuleProgress', () => {
     await service().recordQuizLessons(user, course._id.toHexString());
     results.quizResults.mockResolvedValue([]);
     await service().recordQuizLessons(user, course._id.toHexString());
-    expect(store.markCompleted).not.toHaveBeenCalled(); expect(store.assertStorage).not.toHaveBeenCalledWith(true);
+    expect(store.markCompleted).not.toHaveBeenCalled(); expect(store.assertCompletionStorage).not.toHaveBeenCalled();
   });
   it('ignora módulos ajenos al curso o inactivos', async () => {
     content.courseModules.mockResolvedValue([{ ...modules[0], activo: false }]);

@@ -60,7 +60,7 @@ export class LessonProgressService {
       const usuarioId = this.id(userId), lesson = await this.openLesson(userId, lessonId);
       const activity = requiredActivity(lesson.secciones);
       if (activity) throw new ConflictException(`Esta lección se completa al enviar el ${activity}.`);
-      await this.store.assertStorage(true);
+      await this.store.assertCompletionStorage();
       const key = { usuarioId, leccionId: lesson._id };
       await this.store.markCompleted(key, lesson.secciones.length - 1);
       return this.read(key);

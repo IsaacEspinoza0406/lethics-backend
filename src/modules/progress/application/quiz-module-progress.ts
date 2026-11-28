@@ -24,10 +24,10 @@ export class QuizModuleProgress extends ModuleProgressPort {
     private readonly store: LessonProgressStore, private readonly completion: ModuleCompletionService) { super(); }
 
   /** Stores the quiz lesson of every module of the course where the student has a valid attempt. Safe to repeat. */
-  async recordQuizLessons(usuarioId: string, cursoId: string): Promise<void> {
+  async recordQuizLessons(usuarioId: string, cursoId: string): Promise<QuizResult[]> {
     const reported = await this.results.quizResults(usuarioId, cursoId);
     if (!Array.isArray(reported) || !reported.every(validResult)) throw new Error('Contrato de resultados incompatible');
-    if (!reported.length) return;
+    if (!reported.length) return reported;
     const attempted = new Set(reported.map((r) => r.moduloId));
     const modules = (await this.content.courseModules(new Types.ObjectId(cursoId))).filter((m) => m.activo && attempted.has(m._id.toHexString()));
     const lessons: Stored<Lesson>[] = [];
@@ -40,9 +40,10 @@ export class QuizModuleProgress extends ModuleProgressPort {
     const found = await this.store.find(student, lessons.map((l) => l._id));
     const done = new Set(found.filter((r) => r.estado === 'completada').map((r) => r.leccionId.toHexString()));
     const pending = lessons.filter((l) => !done.has(l._id.toHexString()));
-    if (!pending.length) return;
-    await this.store.assertStorage(true);
+    if (!pending.length) return reported;
+    await this.store.assertCompletionStorage();
     for (const lesson of pending) await this.store.markCompleted({ usuarioId: student, leccionId: lesson._id }, lesson.secciones.length - 1);
+    return reported;
   }
 
   /** Records pending quiz lessons first, so unlocking does not depend on the submission hook having run. */

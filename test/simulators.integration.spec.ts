@@ -30,8 +30,9 @@ const scope = optionalMongoTestScope(process.env.LETHICS_IDENTITY_TEST_URI, 'ops
     for (const level of ['log', 'error', 'warn', 'debug', 'verbose'] as const) spies.push(jest.spyOn(Logger.prototype, level).mockImplementation((...values: unknown[]) => { logs.push(values.map(String).join(' ')); }));
     const temporary = await scope!.open(); connection = mongoose.createConnection().setClient(temporary.client);
     // Only approved collections, created in the owned UUID database.
-    for (const name of ['usuarios', 'cursos', 'modulos', 'lecciones', 'simuladores', 'respuestas_simulador', 'progreso_leccion']) await temporary.db.createCollection(name);
+    for (const name of ['usuarios', 'cursos', 'modulos', 'lecciones', 'simuladores', 'respuestas_simulador', 'progreso_leccion', 'actividad_diaria']) await temporary.db.createCollection(name);
     await installIndex();
+    await temporary.db.collection('actividad_diaria').createIndex({ usuarioId: 1, fechaLocal: 1 }, { name: 'usuarioId_1_fechaLocal_1', unique: true });
     await temporary.db.collection('usuarios').insertMany([{ _id: user, rol: 'estudiante' }, { _id: other, rol: 'estudiante' }, { _id: otherRole, rol: 'no-aprobado' }].map(({ _id, rol }, i) => ({ _id, nombre: 'Sintético', correo: `simulators-${i}@example.test`, rol, verificadoEn: new Date(), contraseñaHash: 'synthetic-private-password-hash' })));
     const settings = { NODE_ENV: 'test', AUTH_HTTP_ENABLED: false, JWT_ACCESS_SECRET_BASE64: randomBytes(32).toString('base64'), JWT_ACCESS_ISSUER: 'simulators-test', JWT_ACCESS_AUDIENCE: 'simulators-test', JWT_ACCESS_TTL_SECONDS: 900,
       VERIFICATION_CODE_HMAC_KEY_BASE64: randomBytes(32).toString('base64'), RATE_LIMIT_HMAC_KEY_BASE64: randomBytes(32).toString('base64'), VERIFICATION_ACCOUNT_FAILURES_PER_HOUR: 20, VERIFICATION_ACCOUNT_EMISSIONS_PER_HOUR: 5 };

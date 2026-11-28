@@ -5,6 +5,7 @@ import { ModuleAccessService } from '../src/modules/module-access/application/mo
 import { LessonProgressService } from '../src/modules/progress/application/lesson-progress.service';
 import { LessonProgress, requiredActivity, validLessonProgress } from '../src/modules/progress/domain/lesson-progress';
 import { hasLessonProgressUniqueness } from '../src/modules/progress/infrastructure/lesson-progress-indexes';
+import { DailyActivityStore } from '../src/modules/progress/infrastructure/daily-activity.store';
 import { LessonProgressStore } from '../src/modules/progress/infrastructure/lesson-progress.store';
 import { courseFixture, lessonFixture, moduleFixture, sampleBlocks } from './learning-fixtures';
 
@@ -55,10 +56,13 @@ describe('LessonProgressService', () => {
   const activity = lessonFixture(module._id, 9, { secciones: [{ tipo: 'recurso', recurso: 'simulador' }] });
   const content = { activeLesson: jest.fn(), activeLessons: jest.fn() }, access = { openModule: jest.fn() };
   const records = { updateOne: jest.fn(), findOne: jest.fn(), find: jest.fn() };
-  const collections = jest.fn(), indexes = jest.fn();
-  const connection = { readyState: 1, db: { listCollections: () => ({ toArray: collections }), collection: () => ({ listIndexes: () => ({ toArray: indexes }) }) } };
+  const collections = jest.fn(), indexes = jest.fn(), activityIndexes = jest.fn(), dailyRecords = { updateOne: jest.fn(), find: jest.fn() };
+  const session = { withTransaction: async (work: () => Promise<void>) => work(), endSession: jest.fn() };
+  const connection = { readyState: 1, startSession: async () => session, db: { listCollections: () => ({ toArray: collections }),
+    collection: (name: string) => ({ listIndexes: () => ({ toArray: name === 'actividad_diaria' ? activityIndexes : indexes }) }) } };
   const service = (readyState = 1) => new LessonProgressService(
-    new LessonProgressStore({ ...connection, readyState } as unknown as Connection, records as unknown as Model<LessonProgress>),
+    new LessonProgressStore({ ...connection, readyState } as unknown as Connection, records as unknown as Model<LessonProgress>,
+      new DailyActivityStore({ ...connection, readyState } as unknown as Connection, dailyRecords as never)),
     content as unknown as LearningContentService, access as unknown as ModuleAccessService);
   const stored = (overrides: Record<string, unknown> = {}) => record({ usuarioId: user, leccionId: reading._id, ...overrides });
   const userId = user.toHexString(), lessonId = reading._id.toHexString();
@@ -68,6 +72,7 @@ describe('LessonProgressService', () => {
     content.activeLesson.mockResolvedValue(reading); content.activeLessons.mockResolvedValue([reading, activity]);
     access.openModule.mockResolvedValue(module);
     collections.mockResolvedValue([{ name: 'progreso_leccion' }]); indexes.mockResolvedValue([{ key: { usuarioId: 1, leccionId: 1 }, unique: true }]);
+    activityIndexes.mockResolvedValue([{ key: { usuarioId: 1, fechaLocal: 1 }, unique: true }]);
     records.updateOne.mockResolvedValue({}); records.findOne.mockReturnValue({ lean: async () => stored() });
     records.find.mockReturnValue({ lean: async () => [stored()] });
   });
@@ -86,6 +91,20 @@ describe('LessonProgressService', () => {
     await expect(service().complete(userId, lessonId)).resolves.toMatchObject({ estado: 'completada' });
     expect(records.updateOne.mock.calls[0][1]).toEqual({ $setOnInsert: expect.objectContaining({ estado: 'completada', puntoActual: reading.secciones.length - 1 }) });
     expect(records.updateOne.mock.calls[1][0]).toEqual({ usuarioId: user, leccionId: reading._id, estado: 'en_progreso' });
+  });
+  it('cuenta la actividad del día solo cuando la lección se completa por primera vez', async () => {
+    records.updateOne.mockResolvedValueOnce({ upsertedCount: 1 }).mockResolvedValueOnce({ modifiedCount: 0 });
+    await service().complete(userId, lessonId);
+    expect(dailyRecords.updateOne).toHaveBeenCalledTimes(1);
+    expect(dailyRecords.updateOne.mock.calls[0][1]).toMatchObject({ $inc: { leccionesCompletadas: 1 }, $setOnInsert: { zonaHoraria: 'America/Mexico_City' } });
+    records.updateOne.mockResolvedValue({ upsertedCount: 0, modifiedCount: 0 });
+    await service().complete(userId, lessonId);
+    expect(dailyRecords.updateOne).toHaveBeenCalledTimes(1);
+  });
+  it('sin almacenamiento de actividad no completa la lección', async () => {
+    activityIndexes.mockResolvedValue([]);
+    await expect(service().complete(userId, lessonId)).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(records.updateOne).not.toHaveBeenCalled();
   });
   it('una lección de actividad no se puede marcar como completada: 409 sin escribir', async () => {
     content.activeLesson.mockResolvedValue(activity);
