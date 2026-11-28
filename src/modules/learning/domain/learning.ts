@@ -22,11 +22,10 @@ export type Stored<T> = T & { _id: Types.ObjectId };
 
 /**
  * Resources whose backing service is implemented and connected. A `recurso` block that is not listed here
- * is still shown (the lesson text references it) but is reported as not operational, so lessons 9 and 10
- * are not presented as working activities before the simulator or the quiz integration exists.
+ * is still shown (the lesson text references it) but is reported as not operational.
  * Extend only when the corresponding service is really available.
  */
-export const OPERATIONAL_RESOURCES: ReadonlySet<ResourceKind> = new Set<ResourceKind>(['flashcards', 'simulador']);
+export const OPERATIONAL_RESOURCES: ReadonlySet<ResourceKind> = new Set<ResourceKind>(['flashcards', 'simulador', 'cuestionario']);
 
 const isText = (value: unknown, max: number, allowEmpty = false): value is string =>
   typeof value === 'string' && value.length <= max && (allowEmpty || /\S/.test(value));

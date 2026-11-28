@@ -7,8 +7,9 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { configureApp } from '../src/configure-app';
 import { AccessTokenService } from '../src/infrastructure/security/access-token.service';
-import { AssessmentContextPort } from '../src/modules/assessments/application/assessment-context';
+import { AssessmentProgressPort } from '../src/modules/assessments/application/project-assessment-context';
 import { AssessmentsService } from '../src/modules/assessments/application/assessments.service';
+import { ProjectsService } from '../src/modules/projects/application/projects.service';
 import { LearningModule } from '../src/modules/learning/learning.module';
 import { LessonBlock } from '../src/modules/learning/domain/learning';
 import { ProgressModule } from '../src/modules/progress/progress.module';
@@ -24,8 +25,7 @@ const scope = optionalMongoTestScope(process.env.LETHICS_IDENTITY_TEST_URI, 'ops
   let app: INestApplication, connection: Connection, access: string, otherAccess: string;
   const user = new Types.ObjectId(), other = new Types.ObjectId();
   const logs: string[] = [], spies: jest.SpyInstance[] = [];
-  // Quiz availability is not connected yet: only that port is replaced; results, attempts and progress are real.
-  const availability = { isAvailable: jest.fn(async () => true), finalExamEligibility: jest.fn() };
+  // No port is replaced: availability, results, attempts and progress are the application's real wiring.
   @Global()
   @Module({ providers: [{ provide: getConnectionToken(), useFactory: () => connection }], exports: [getConnectionToken()] })
   class TemporaryConnectionModule {}
@@ -34,14 +34,13 @@ const scope = optionalMongoTestScope(process.env.LETHICS_IDENTITY_TEST_URI, 'ops
   beforeAll(async () => {
     for (const level of ['log', 'error', 'warn', 'debug', 'verbose'] as const) spies.push(jest.spyOn(Logger.prototype, level).mockImplementation((...values: unknown[]) => { logs.push(values.map(String).join(' ')); }));
     const temporary = await scope!.open(); connection = mongoose.createConnection().setClient(temporary.client);
-    for (const name of ['usuarios', 'cursos', 'modulos', 'lecciones', 'simuladores', 'respuestas_simulador', 'progreso_leccion', 'evaluaciones', 'intentos_evaluacion']) await temporary.db.createCollection(name);
+    for (const name of ['usuarios', 'cursos', 'modulos', 'lecciones', 'simuladores', 'respuestas_simulador', 'progreso_leccion', 'evaluaciones', 'intentos_evaluacion', 'entregas_proyecto']) await temporary.db.createCollection(name);
     await raw('progreso_leccion').createIndex({ usuarioId: 1, leccionId: 1 }, { name: 'usuarioId_1_leccionId_1', unique: true });
     await raw('intentos_evaluacion').createIndex({ usuarioId: 1, solicitudId: 1 }, { name: 'usuarioId_1_solicitudId_1', unique: true });
     await raw('usuarios').insertMany([user, other].map((_id, i) => ({ _id, nombre: 'Sintético', correo: `quiz-progress-${i}@example.test`, rol: 'estudiante', verificadoEn: new Date(), contraseñaHash: 'synthetic-private-password-hash' })));
     const settings = { NODE_ENV: 'test', AUTH_HTTP_ENABLED: false, JWT_ACCESS_SECRET_BASE64: randomBytes(32).toString('base64'), JWT_ACCESS_ISSUER: 'quiz-progress-test', JWT_ACCESS_AUDIENCE: 'quiz-progress-test', JWT_ACCESS_TTL_SECONDS: 900,
       VERIFICATION_CODE_HMAC_KEY_BASE64: randomBytes(32).toString('base64'), RATE_LIMIT_HMAC_KEY_BASE64: randomBytes(32).toString('base64'), VERIFICATION_ACCOUNT_FAILURES_PER_HOUR: 20, VERIFICATION_ACCOUNT_EMISSIONS_PER_HOUR: 5 };
-    const module = await Test.createTestingModule({ imports: [TemporaryConnectionModule, ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true, load: [() => settings] }), LearningModule, ProgressModule, SimulatorsModule] })
-      .overrideProvider(AssessmentContextPort).useValue(availability).compile();
+    const module = await Test.createTestingModule({ imports: [TemporaryConnectionModule, ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true, load: [() => settings] }), LearningModule, ProgressModule, SimulatorsModule] }).compile();
     app = module.createNestApplication(); configureApp(app); await app.init();
     const tokens = app.get(AccessTokenService);
     access = tokens.sign(user.toString()); otherAccess = tokens.sign(other.toString());
@@ -55,23 +54,23 @@ const scope = optionalMongoTestScope(process.env.LETHICS_IDENTITY_TEST_URI, 'ops
   const post = (path: string, body: object = {}, token = access) => server().post(`/api/v1/${path}`).auth(token, { type: 'bearer' }).send(body);
   const block = (recurso: 'simulador' | 'cuestionario'): LessonBlock[] => [{ tipo: 'recurso', recurso }];
 
-  /** Three modules of ten lessons each; the first one has its simulator case and a published quiz. */
-  async function scenario() {
+  /** Modules of ten lessons each, every one with its simulator case and a published quiz. */
+  async function scenario(count = 3) {
     const course = courseFixture({ titulo: `Curso ${new Types.ObjectId()}` });
-    const modules = [1, 2, 3].map((orden) => moduleFixture(course._id, orden));
+    const modules = Array.from({ length: count }, (_, i) => moduleFixture(course._id, i + 1));
     const lessons = modules.map((m) => Array.from({ length: 10 }, (_, i) => lessonFixture(m._id, i + 1, i === 8 ? { secciones: block('simulador') } : i === 9 ? { secciones: block('cuestionario') } : {})));
-    const simulator = simulatorFixture(modules[0]._id), quiz = new Types.ObjectId();
+    const simulators = modules.map((m) => simulatorFixture(m._id)), quizzes = modules.map(() => new Types.ObjectId());
     await raw('cursos').insertOne(course); await raw('modulos').insertMany(modules); await raw('lecciones').insertMany(lessons.flat());
-    await raw('simuladores').insertOne(simulator);
-    await raw('evaluaciones').insertOne({ _id: quiz, ...assessmentFixture({ cursoId: course._id, moduloId: modules[0]._id }) });
-    return { course, modules, lessons, simulator, quiz };
+    await raw('simuladores').insertMany(simulators);
+    await raw('evaluaciones').insertMany(modules.map((m, i) => ({ _id: quizzes[i], ...assessmentFixture({ cursoId: course._id, moduloId: m._id }) })));
+    return { course, modules, lessons, simulators, quizzes, simulator: simulators[0], quiz: quizzes[0] };
   }
   type Scenario = Awaited<ReturnType<typeof scenario>>;
   const envio = (correct: number) => ({ version: 1, solicitudId: randomUUID(), respuestas: assessmentAnswers(correct) });
   const submit = (s: Scenario, body = envio(2), token = access) => post(`evaluaciones/${s.quiz}/intentos`, body, token);
-  async function finishFirstNine(s: Scenario) {
-    for (const lesson of s.lessons[0].slice(0, 8)) await post(`lecciones/${lesson._id}/completar`).expect(200);
-    await post(`simuladores/${s.simulator._id}/respuestas`, { version: 1, decision: 'Decisión sintética.' }).expect(201);
+  async function finishFirstNine(s: Scenario, index = 0) {
+    for (const lesson of s.lessons[index].slice(0, 8)) await post(`lecciones/${lesson._id}/completar`).expect(200);
+    await post(`simuladores/${s.simulators[index]._id}/respuestas`, { version: 1, decision: 'Decisión sintética.' }).expect(201);
   }
   const available = async (s: Scenario, token = access) =>
     (await get(`cursos/${s.course._id}/modulos`, token).expect(200)).body.items.map((m: { disponible: boolean }) => m.disponible);
@@ -131,6 +130,60 @@ const scope = optionalMongoTestScope(process.env.LETHICS_IDENTITY_TEST_URI, 'ops
       await get(`modulos/${s.modules[0]._id}/lecciones`).expect(200);
     } finally { results.mockRestore(); }
     expect(await available(s)).toEqual([true, true, false]);
+  });
+  it('el cuestionario del módulo 2 se habilita solo cuando el módulo 1 está completo, sin leer el módulo 2', async () => {
+    const s = await scenario(), second = `evaluaciones/${s.quizzes[1]}`;
+    const listed = async (i: number) => (await get(`evaluaciones?moduloId=${s.modules[i]._id}`).expect(200)).body.items.length;
+    expect(await listed(0)).toBe(1); expect(await listed(1)).toBe(0);
+    await get(second).expect(404); await post(`${second}/intentos`, envio(10)).expect(404);
+    await finishFirstNine(s); await submit(s).expect(201);
+    expect(await listed(1)).toBe(1); expect(await listed(2)).toBe(0);
+    await post(`${second}/intentos`, envio(10)).expect(201);
+    // Passing the quiz does not complete the module: its first nine lessons are still missing.
+    await get(`evaluaciones/${s.quizzes[2]}`).expect(404);
+    await get(second, otherAccess).expect(404);
+  });
+  it('si el envío no registró la lección, el cuestionario siguiente espera a que se consulten los módulos', async () => {
+    const s = await scenario();
+    await finishFirstNine(s);
+    await app.get(AssessmentsService, { strict: false }).submit(user.toHexString(), s.quiz.toHexString(), envio(2));
+    await get(`evaluaciones/${s.quizzes[1]}`).expect(404);
+    expect(await available(s)).toEqual([true, true, false]);
+    await get(`evaluaciones/${s.quizzes[1]}`).expect(200);
+  });
+  it('una configuración inválida o sin almacenamiento de progreso no habilita el cuestionario', async () => {
+    const s = await scenario();
+    await raw('lecciones').updateOne({ _id: s.lessons[0][9]._id }, { $set: { activo: false } });
+    await get(`evaluaciones/${s.quiz}`).expect(503); await submit(s).expect(503);
+    expect(await raw('intentos_evaluacion').countDocuments({ evaluacionId: s.quiz })).toBe(0);
+    await raw('lecciones').updateOne({ _id: s.lessons[0][9]._id }, { $set: { activo: true } });
+    await raw('modulos').updateOne({ _id: s.modules[0]._id }, { $set: { activo: false } });
+    await get(`evaluaciones/${s.quiz}`).expect(404);
+    await raw('modulos').updateOne({ _id: s.modules[0]._id }, { $set: { activo: true } });
+    await raw('progreso_leccion').rename('progreso_oculto');
+    try {
+      await get(`evaluaciones/${s.quiz}`).expect(200);
+      await get(`evaluaciones/${s.quizzes[1]}`).expect(503);
+    } finally { await raw('progreso_oculto').rename('progreso_leccion'); }
+  });
+  it('recorrido de los cinco módulos: el examen final exige además la entrega del proyecto', async () => {
+    const s = await scenario(5), exam = new Types.ObjectId();
+    await raw('evaluaciones').insertOne({ _id: exam, ...assessmentFixture({ cursoId: s.course._id, moduloId: null, tipo: 'examen_final' }) });
+    const path = `evaluaciones/${exam}?cursoId=${s.course._id}`;
+    for (let i = 0; i < 5; i++) {
+      expect(await available(s)).toEqual(s.modules.map((_, n) => n <= i));
+      await get(path).expect(403);
+      await finishFirstNine(s, i);
+      await post(`evaluaciones/${s.quizzes[i]}/intentos`, envio(2)).expect(201);
+    }
+    const progress = app.get(AssessmentProgressPort, { strict: false });
+    const context = { usuarioId: user.toHexString(), evaluacionId: exam.toHexString(), cursoId: s.course._id.toHexString(), moduloId: null, version: 1 };
+    expect((await progress.completedModules(context)).modulosCompletados).toEqual(s.modules.map((m) => m._id.toHexString()));
+    // Five modules completed (none approved) but no registered submission: still closed.
+    await get(path).expect(403);
+    const submission = jest.spyOn(app.get(ProjectsService, { strict: false }), 'hasValidSubmission').mockResolvedValue(true);
+    try { await get(path).expect(200); await get(path, otherAccess).expect(403); }
+    finally { submission.mockRestore(); }
   });
   it('no filtra datos internos en los registros', () => {
     expect(logs.join('\n')).not.toMatch(/Bearer|contraseña|synthetic-private|Decisión sintética/i);

@@ -5,6 +5,7 @@ import { AssessmentsController } from '../src/modules/assessments/presentation/a
 import { AUTHENTICATED_USER } from '../src/modules/auth/access-control';
 import { LessonBlock } from '../src/modules/learning/domain/learning';
 import { QuizModuleProgress } from '../src/modules/progress/application/quiz-module-progress';
+import { StoredAssessmentProgress } from '../src/modules/progress/application/stored-assessment-progress';
 import { moduleCompleted } from '../src/modules/progress/domain/lesson-progress';
 import { QuizSubmissionInterceptor } from '../src/modules/progress/presentation/quiz-submission.interceptor';
 import { courseFixture, lessonFixture, moduleFixture } from './learning-fixtures';
@@ -67,6 +68,51 @@ describe('QuizModuleProgress', () => {
   ])('si %s, falla sin informar progreso', async (_name, arrange) => {
     arrange();
     await expect(service().completedModules(user, course._id.toHexString())).rejects.toThrow();
+    expect(completion.completedModules).not.toHaveBeenCalled();
+  });
+});
+
+describe('StoredAssessmentProgress', () => {
+  const course = courseFixture(), modules = [1, 2].map((orden) => moduleFixture(course._id, orden)), usuarioId = new Types.ObjectId().toHexString();
+  const content = { module: jest.fn(), publishedCourse: jest.fn(), courseModules: jest.fn(), activeLessons: jest.fn() };
+  const completion = { completedModules: jest.fn() };
+  const adapter = new StoredAssessmentProgress(content as never, completion as never);
+  const context = (index = 0) => ({ usuarioId, evaluacionId: new Types.ObjectId().toHexString(), cursoId: course._id.toHexString(), moduloId: modules[index]._id.toHexString(), version: 1 });
+  beforeEach(() => {
+    jest.resetAllMocks();
+    content.module.mockImplementation(async (id: Types.ObjectId) => modules.find((m) => m._id.equals(id)) ?? null);
+    content.publishedCourse.mockResolvedValue(course); content.courseModules.mockResolvedValue(modules);
+    content.activeLessons.mockImplementation(async (id: Types.ObjectId) => tenLessons(id));
+    completion.completedModules.mockResolvedValue([]);
+  });
+
+  it('abre el primer cuestionario sin consultar progreso y el segundo solo con el módulo 1 completado', async () => {
+    await expect(adapter.isQuizAvailable(context(0))).resolves.toBe(true);
+    expect(completion.completedModules).not.toHaveBeenCalled();
+    await expect(adapter.isQuizAvailable(context(1))).resolves.toBe(false);
+    completion.completedModules.mockResolvedValue([modules[0]._id.toHexString()]);
+    await expect(adapter.isQuizAvailable(context(1))).resolves.toBe(true);
+  });
+  it.each([
+    ['módulo inexistente', () => content.module.mockResolvedValue(null)],
+    ['módulo inactivo', () => content.module.mockResolvedValue({ ...modules[0], activo: false })],
+    ['módulo de otro curso', () => content.module.mockResolvedValue({ ...modules[0], cursoId: new Types.ObjectId() })],
+    ['curso sin publicar', () => content.publishedCourse.mockResolvedValue(null)],
+  ])('%s: no disponible', async (_name, arrange) => {
+    arrange();
+    await expect(adapter.isQuizAvailable(context())).resolves.toBe(false);
+  });
+  it('un fallo de lectura o una configuración inválida lanza error, nunca un resultado', async () => {
+    content.activeLessons.mockResolvedValue([]);
+    await expect(adapter.isQuizAvailable(context())).rejects.toThrow();
+    completion.completedModules.mockRejectedValue(new Error('sin base'));
+    await expect(adapter.isQuizAvailable(context(1))).rejects.toThrow();
+    await expect(adapter.completedModules({ ...context(), moduloId: null })).rejects.toThrow();
+    await expect(adapter.isQuizAvailable({ ...context(), moduloId: 'x' })).rejects.toThrow();
+  });
+  it('un curso sin publicar no acredita módulos', async () => {
+    content.publishedCourse.mockResolvedValue(null);
+    await expect(adapter.completedModules({ ...context(), moduloId: null })).resolves.toEqual({ cursoId: course._id.toHexString(), modulosCompletados: [] });
     expect(completion.completedModules).not.toHaveBeenCalled();
   });
 });
