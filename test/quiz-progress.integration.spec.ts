@@ -12,6 +12,7 @@ import { AssessmentsService } from '../src/modules/assessments/application/asses
 import { ProjectsService } from '../src/modules/projects/application/projects.service';
 import { LearningModule } from '../src/modules/learning/learning.module';
 import { LessonBlock } from '../src/modules/learning/domain/learning';
+import { CourseProgressStore } from '../src/modules/progress/infrastructure/course-progress.store';
 import { localDate } from '../src/modules/progress/domain/streak';
 import { ProgressModule } from '../src/modules/progress/progress.module';
 import { SimulatorsModule } from '../src/modules/simulators/simulators.module';
@@ -203,6 +204,40 @@ const scope = optionalMongoTestScope(process.env.LETHICS_IDENTITY_TEST_URI, 'ops
     await get(path).expect(403);
   });
   const courseProgress = async (s: Scenario, token = access) => (await get(`cursos/${s.course._id}/progreso`, token).expect(200)).body;
+  const storedApprovals = async (s: Scenario) => ((await raw('progreso_curso').findOne({ usuarioId: user, cursoId: s.course._id }))?.modulos ?? [])
+    .filter((m: { aprobado: boolean }) => m.aprobado).map((m: { moduloId: Types.ObjectId }) => m.moduloId.toHexString());
+
+  it('una consulta de progreso iniciada antes de aprobar y guardada después no borra la aprobación', async () => {
+    const s = await scenario(), second = `evaluaciones/${s.quizzes[1]}`;
+    await finishFirstNine(s);
+    const store = app.get(CourseProgressStore, { strict: false }), save = store.save.bind(store);
+    let reached!: () => void, release!: () => void;
+    const waiting = new Promise<void>((resolve) => { reached = resolve; }), gate = new Promise<void>((resolve) => { release = resolve; });
+    // The older request has already read "not passed"; it is held right before saving its summary.
+    const held = jest.spyOn(store, 'save').mockImplementationOnce(async (...args) => { reached(); await gate; return save(...args); });
+    try {
+      const older = courseProgress(s);
+      await waiting;
+      await submit(s, envio(PASS)).expect(201);
+      await get(second).expect(200);
+      release(); await older;
+    } finally { release(); held.mockRestore(); }
+    // No module list or progress read in between: those would record the approval again and hide the loss.
+    await get(second).expect(200);
+    expect(await storedApprovals(s)).toEqual([s.modules[0]._id.toHexString()]);
+  });
+  it('guardar el resumen y registrar la aprobación a la vez nunca la pierde', async () => {
+    const store = app.get(CourseProgressStore, { strict: false });
+    for (let i = 0; i < 25; i++) {
+      const cursoId = new Types.ObjectId(), moduloId = new Types.ObjectId();
+      const stale = { modulos: [{ moduloId, estado: 'disponible' as const, aprobado: false, simulador: false }], porcentajeGlobal: 0, racha: { diasActuales: 0, mejorRacha: 0 } };
+      await Promise.all([store.save(user, cursoId, stale, false), store.recordApprovals(user, cursoId, [moduloId])]);
+      expect([...await store.approvedModules(user, cursoId)]).toEqual([moduloId.toHexString()]);
+      await store.save(user, cursoId, stale, false);
+      expect([...await store.approvedModules(user, cursoId)]).toEqual([moduloId.toHexString()]);
+      expect((await store.find(user, cursoId))!.modulos).toHaveLength(1);
+    }
+  });
   const today = () => localDate(new Date());
   const resetActivity = () => raw('actividad_diaria').deleteMany({});
 

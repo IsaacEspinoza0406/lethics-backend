@@ -31,24 +31,38 @@ export class CourseProgressStore {
   /** Marks modules as passed. The assessment adapter reads this, because it cannot ask for quiz results itself. */
   async recordApprovals(usuarioId: Types.ObjectId, cursoId: Types.ObjectId, moduloIds: readonly Types.ObjectId[]): Promise<void> {
     const key = { usuarioId, cursoId };
-    const create = () => this.records.updateOne(key, { $setOnInsert: { modulos: [], porcentajeGlobal: 0, racha: { diasActuales: 0, mejorRacha: 0 }, estado: 'en_curso', fechaFinalizacion: null } }, { upsert: true, runValidators: true });
-    try { await create(); }
-    catch (error) { if ((error as { code?: unknown }).code !== 11000) throw error; await create(); }
+    await this.ensureRecord(key);
     for (const moduloId of moduloIds) {
-      const marked = await this.records.updateOne({ ...key, 'modulos.moduloId': moduloId }, { $set: { 'modulos.$.aprobado': true } }, { runValidators: true });
-      if (!marked.matchedCount) await this.records.updateOne({ ...key, 'modulos.moduloId': { $ne: moduloId } },
-        { $push: { modulos: { moduloId, estado: 'disponible', aprobado: true, simulador: false } } }, { runValidators: true });
+      await this.addModule(key, { moduloId, estado: 'disponible', aprobado: true, simulador: false });
+      await this.records.updateOne({ ...key, 'modulos.moduloId': moduloId }, { $set: { 'modulos.$.aprobado': true } }, { runValidators: true });
     }
   }
-  /** Saves the summary and, when `completed`, closes the course once, keeping the first completion date. */
+  /**
+   * Saves the summary and, when `completed`, closes the course once, keeping the first completion date. The summary
+   * may have been computed before a concurrent approval, so modules are updated one by one and never replaced.
+   */
   async save(usuarioId: Types.ObjectId, cursoId: Types.ObjectId, summary: Summary, completed: boolean) {
     const key = { usuarioId, cursoId };
-    const write = () => this.records.updateOne(key, { $set: summary, $setOnInsert: { estado: 'en_curso', fechaFinalizacion: null } }, { upsert: true, runValidators: true });
-    try { await write(); }
-    catch (error) { if ((error as { code?: unknown }).code !== 11000) throw error; await write(); }
+    await this.ensureRecord(key);
+    await this.records.updateOne(key, { $set: { porcentajeGlobal: summary.porcentajeGlobal, racha: summary.racha } }, { runValidators: true });
+    for (const module of summary.modulos) {
+      await this.addModule(key, module);
+      // `$max` only raises `false` to `true`.
+      await this.records.updateOne({ ...key, 'modulos.moduloId': module.moduloId },
+        { $set: { 'modulos.$.estado': module.estado, 'modulos.$.simulador': module.simulador }, $max: { 'modulos.$.aprobado': module.aprobado } }, { runValidators: true });
+    }
     if (completed) await this.records.updateOne({ ...key, estado: 'en_curso' }, { $set: { estado: 'completado', fechaFinalizacion: new Date() } }, { runValidators: true });
     const stored = await this.find(usuarioId, cursoId);
     if (!stored) throw new Error('Progreso de curso no guardado');
     return stored;
+  }
+  private async ensureRecord(key: { usuarioId: Types.ObjectId; cursoId: Types.ObjectId }): Promise<void> {
+    const create = () => this.records.updateOne(key, { $setOnInsert: { modulos: [], porcentajeGlobal: 0, racha: { diasActuales: 0, mejorRacha: 0 }, estado: 'en_curso', fechaFinalizacion: null } }, { upsert: true, runValidators: true });
+    try { await create(); }
+    catch (error) { if ((error as { code?: unknown }).code !== 11000) throw error; await create(); }
+  }
+  /** Adds the module entry only if it is missing; the condition and the push are a single atomic write. */
+  private async addModule(key: { usuarioId: Types.ObjectId; cursoId: Types.ObjectId }, module: CourseProgress['modulos'][number]): Promise<void> {
+    await this.records.updateOne({ ...key, 'modulos.moduloId': { $ne: module.moduloId } }, { $push: { modulos: module } }, { runValidators: true });
   }
 }
