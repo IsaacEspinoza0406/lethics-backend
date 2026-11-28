@@ -21,7 +21,7 @@ const objectId = (value: string): Types.ObjectId => {
 export class StoredAssessmentProgress extends AssessmentProgressPort {
   constructor(private readonly content: LearningContentService, private readonly completion: ModuleCompletionService) { super(); }
 
-  /** A quiz is available as soon as its module is open for the student. */
+  /** A quiz is available as soon as its module is open for the student; retries are not limited. */
   async isQuizAvailable(context: Readonly<AssessmentContext>): Promise<boolean> {
     const cursoId = objectId(context.cursoId);
     const module = await this.content.module(objectId(context.moduloId));
@@ -30,17 +30,17 @@ export class StoredAssessmentProgress extends AssessmentProgressPort {
     const modules = await this.content.courseModules(cursoId);
     // As for the module content, the first module needs no progress.
     if (module.orden !== 1) {
-      const completed = new Set(await this.completion.completedModules(context.usuarioId, context.cursoId));
-      if (!unlockedModules(modules, completed).has(module._id.toHexString())) return false;
+      const passed = new Set(await this.completion.passedModules(context.usuarioId, context.cursoId));
+      if (!unlockedModules(modules, passed).has(module._id.toHexString())) return false;
     }
     // Without exactly one quiz lesson an attempt could not complete it correctly.
     if (!activityLesson(await this.content.activeLessons(module._id), 'cuestionario')) throw new Error('Lección del cuestionario mal configurada');
     return true;
   }
 
-  /** Distinct completed modules of the course, for the final exam. A partial list means requirements are missing. */
+  /** Distinct modules both completed and passed, for the final exam. A partial list means requirements are missing. */
   async completedModules(context: Readonly<FinalExamContext>): Promise<{ cursoId: string; modulosCompletados: readonly string[] }> {
     const published = await this.content.publishedCourse(objectId(context.cursoId));
-    return { cursoId: context.cursoId, modulosCompletados: published ? await this.completion.completedModules(context.usuarioId, context.cursoId) : [] };
+    return { cursoId: context.cursoId, modulosCompletados: published ? await this.completion.passedModules(context.usuarioId, context.cursoId) : [] };
   }
 }

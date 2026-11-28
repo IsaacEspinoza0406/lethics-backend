@@ -5,6 +5,7 @@ import { LearningContentService } from '../../learning/application/learning-cont
 import { Lesson, Stored } from '../../learning/domain/learning';
 import { ModuleProgressPort } from '../../module-access/application/module-progress';
 import { activityLesson } from '../domain/lesson-progress';
+import { CourseProgressStore } from '../infrastructure/course-progress.store';
 import { LessonProgressStore } from '../infrastructure/lesson-progress.store';
 import { ModuleCompletionService } from './module-completion.service';
 
@@ -14,22 +15,24 @@ const validResult = (value: unknown): value is QuizResult => {
 };
 
 /**
- * Progress seen by module access. The quiz lesson is completed by any valid attempt, passed or not; the attempts
- * belong to the assessment module and are only read through its results port. Any failure propagates: it is never
- * turned into "no attempts".
+ * Progress seen by module access. The quiz lesson is completed by any valid attempt, passed or not; advancing also
+ * requires the module to be passed. Attempts belong to the assessment module and are only read through its results
+ * port. Any failure propagates: it is never turned into "no attempts".
  */
 @Injectable()
 export class QuizModuleProgress extends ModuleProgressPort {
   constructor(private readonly results: AssessmentResultsPort, private readonly content: LearningContentService,
-    private readonly store: LessonProgressStore, private readonly completion: ModuleCompletionService) { super(); }
+    private readonly store: LessonProgressStore, private readonly completion: ModuleCompletionService,
+    private readonly summaries: CourseProgressStore) { super(); }
 
-  /** Stores the quiz lesson of every module of the course where the student has a valid attempt. Safe to repeat. */
+  /** Stores, for every module with a valid attempt, its quiz lesson and whether it was passed. Safe to repeat. */
   async recordQuizLessons(usuarioId: string, cursoId: string): Promise<QuizResult[]> {
     const reported = await this.results.quizResults(usuarioId, cursoId);
     if (!Array.isArray(reported) || !reported.every(validResult)) throw new Error('Contrato de resultados incompatible');
     if (!reported.length) return reported;
     const attempted = new Set(reported.map((r) => r.moduloId));
     const modules = (await this.content.courseModules(new Types.ObjectId(cursoId))).filter((m) => m.activo && attempted.has(m._id.toHexString()));
+    await this.recordApprovals(new Types.ObjectId(usuarioId), new Types.ObjectId(cursoId), modules.filter((m) => reported.some((r) => r.aprobado && r.moduloId === m._id.toHexString())).map((m) => m._id));
     const lessons: Stored<Lesson>[] = [];
     for (const module of modules) {
       const lesson = activityLesson(await this.content.activeLessons(module._id), 'cuestionario');
@@ -46,9 +49,20 @@ export class QuizModuleProgress extends ModuleProgressPort {
     return reported;
   }
 
-  /** Records pending quiz lessons first, so unlocking does not depend on the submission hook having run. */
+  private async recordApprovals(usuarioId: Types.ObjectId, cursoId: Types.ObjectId, passed: Types.ObjectId[]): Promise<void> {
+    if (!passed.length) return;
+    await this.summaries.assertStorage();
+    const known = await this.summaries.approvedModules(usuarioId, cursoId);
+    const pending = passed.filter((id) => !known.has(id.toHexString()));
+    if (pending.length) await this.summaries.recordApprovals(usuarioId, cursoId, pending);
+  }
+
+  /**
+   * The modules that open the next one: completed and passed. Pending quiz data is recorded first, so unlocking
+   * does not depend on the submission hook having run.
+   */
   async completedModules(usuarioId: string, cursoId: string): Promise<readonly string[]> {
     await this.recordQuizLessons(usuarioId, cursoId);
-    return this.completion.completedModules(usuarioId, cursoId);
+    return this.completion.passedModules(usuarioId, cursoId);
   }
 }

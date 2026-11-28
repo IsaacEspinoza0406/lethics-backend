@@ -21,7 +21,7 @@ export class ProgressController {
   constructor(private readonly service: LessonProgressService, private readonly courses: CourseProgressService) {}
 
   @Get('cursos/:cursoId/progreso') @Header('Cache-Control', 'no-store')
-  @ApiOperation({ summary: 'Avance del estudiante en el curso: porcentaje, módulos y racha.', description: 'El porcentaje son las lecciones completadas de las 50. La racha cuenta días (hora del centro de México) con al menos una lección completada. El curso se completa con los cinco módulos y el examen final aprobado.' })
+  @ApiOperation({ summary: 'Avance del estudiante en el curso: porcentaje, módulos y racha.', description: 'El porcentaje son las lecciones completadas de las 50. La racha cuenta días (hora del centro de México) con al menos una lección completada. Para avanzar hay que completar el módulo y aprobar su cuestionario con 70 %. El curso se completa con los cinco módulos completados y aprobados y el examen final aprobado.' })
   @ApiOkResponse({ description: 'cursoId, estado (en_curso o completado), fechaFinalizacion, porcentajeGlobal, leccionesCompletadas, totalLecciones, modulos (moduloId, orden, estado bloqueado/disponible/completado, aprobado, simulador, leccionesCompletadas) y racha (diasActuales, mejorRacha, zonaHoraria).' })
   course(@CurrentUser() user: AuthenticatedUser, @Param() params: CourseParams) { return this.courses.course(user.id, params.cursoId); }
 

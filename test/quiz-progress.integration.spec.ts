@@ -70,7 +70,8 @@ const scope = optionalMongoTestScope(process.env.LETHICS_IDENTITY_TEST_URI, 'ops
   }
   type Scenario = Awaited<ReturnType<typeof scenario>>;
   const envio = (correct: number) => ({ version: 1, solicitudId: randomUUID(), respuestas: assessmentAnswers(correct) });
-  const submit = (s: Scenario, body = envio(2), token = access) => post(`evaluaciones/${s.quiz}/intentos`, body, token);
+  const PASS = 7, FAIL = 6; // out of ten: exactly 70 % passes
+  const submit = (s: Scenario, body = envio(PASS), token = access) => post(`evaluaciones/${s.quiz}/intentos`, body, token);
   async function finishFirstNine(s: Scenario, index = 0) {
     for (const lesson of s.lessons[index].slice(0, 8)) await post(`lecciones/${lesson._id}/completar`).expect(200);
     await post(`simuladores/${s.simulators[index]._id}/respuestas`, { version: 1, decision: 'Decisión sintética.' }).expect(201);
@@ -79,15 +80,23 @@ const scope = optionalMongoTestScope(process.env.LETHICS_IDENTITY_TEST_URI, 'ops
     (await get(`cursos/${s.course._id}/modulos`, token).expect(200)).body.items.map((m: { disponible: boolean }) => m.disponible);
   const quizRecords = (s: Scenario, student = user) => raw('progreso_leccion').find({ usuarioId: student, leccionId: s.lessons[0][9]._id }).toArray();
 
-  it('un cuestionario reprobado completa la lección 10 al enviarlo y, con las otras nueve, abre solo el módulo siguiente', async () => {
+  it('reprobar completa la lección 10 pero no abre el siguiente; al reintentar y sacar 70 % se abre solo ese', async () => {
     const s = await scenario();
     expect(await available(s)).toEqual([true, false, false]);
     await finishFirstNine(s);
     expect(await available(s)).toEqual([true, false, false]);
-    const attempt = await submit(s).expect(201);
+    const attempt = await submit(s, envio(FAIL)).expect(201);
     expect(attempt.body).toMatchObject({ aprobado: false });
     // Recorded by the submission itself, before any other read.
     expect(await quizRecords(s)).toMatchObject([{ estado: 'completada', completadaEn: expect.any(Date) }]);
+    expect(await available(s)).toEqual([true, false, false]);
+    await get(`modulos/${s.modules[1]._id}/lecciones`).expect(403);
+    await get(`evaluaciones/${s.quizzes[1]}`).expect(404);
+    expect((await submit(s, envio(PASS)).expect(201)).body).toMatchObject({ aprobado: true });
+    // The assessment adapter sees the approval without any other read in between.
+    await get(`evaluaciones/${s.quizzes[1]}`).expect(200);
+    // A later failed attempt does not take the approval away.
+    await submit(s, envio(FAIL)).expect(201);
     expect(await available(s)).toEqual([true, true, false]);
     await get(`modulos/${s.modules[1]._id}/lecciones`).expect(200);
     await get(`modulos/${s.modules[2]._id}/lecciones`).expect(403);
@@ -117,7 +126,7 @@ const scope = optionalMongoTestScope(process.env.LETHICS_IDENTITY_TEST_URI, 'ops
     const s = await scenario();
     await finishFirstNine(s);
     // Calling the service directly skips the HTTP hook.
-    await app.get(AssessmentsService, { strict: false }).submit(user.toHexString(), s.quiz.toHexString(), envio(2));
+    await app.get(AssessmentsService, { strict: false }).submit(user.toHexString(), s.quiz.toHexString(), envio(PASS));
     expect(await quizRecords(s)).toHaveLength(0);
     expect(await available(s)).toEqual([true, true, false]);
     expect(await quizRecords(s)).toHaveLength(1);
@@ -134,7 +143,7 @@ const scope = optionalMongoTestScope(process.env.LETHICS_IDENTITY_TEST_URI, 'ops
     } finally { results.mockRestore(); }
     expect(await available(s)).toEqual([true, true, false]);
   });
-  it('el cuestionario del módulo 2 se habilita solo cuando el módulo 1 está completo, sin leer el módulo 2', async () => {
+  it('el cuestionario del módulo 2 se habilita solo con el módulo 1 completo y aprobado, sin leer el módulo 2', async () => {
     const s = await scenario(), second = `evaluaciones/${s.quizzes[1]}`;
     const listed = async (i: number) => (await get(`evaluaciones?moduloId=${s.modules[i]._id}`).expect(200)).body.items.length;
     expect(await listed(0)).toBe(1); expect(await listed(1)).toBe(0);
@@ -142,14 +151,14 @@ const scope = optionalMongoTestScope(process.env.LETHICS_IDENTITY_TEST_URI, 'ops
     await finishFirstNine(s); await submit(s).expect(201);
     expect(await listed(1)).toBe(1); expect(await listed(2)).toBe(0);
     await post(`${second}/intentos`, envio(10)).expect(201);
-    // Passing the quiz does not complete the module: its first nine lessons are still missing.
+    // Passing the quiz is not enough either: the first nine lessons of module 2 are still missing.
     await get(`evaluaciones/${s.quizzes[2]}`).expect(404);
     await get(second, otherAccess).expect(404);
   });
   it('si el envío no registró la lección, el cuestionario siguiente espera a que se consulten los módulos', async () => {
     const s = await scenario();
     await finishFirstNine(s);
-    await app.get(AssessmentsService, { strict: false }).submit(user.toHexString(), s.quiz.toHexString(), envio(2));
+    await app.get(AssessmentsService, { strict: false }).submit(user.toHexString(), s.quiz.toHexString(), envio(PASS));
     await get(`evaluaciones/${s.quizzes[1]}`).expect(404);
     expect(await available(s)).toEqual([true, true, false]);
     await get(`evaluaciones/${s.quizzes[1]}`).expect(200);
@@ -177,16 +186,21 @@ const scope = optionalMongoTestScope(process.env.LETHICS_IDENTITY_TEST_URI, 'ops
       expect(await available(s)).toEqual(s.modules.map((_, n) => n <= i));
       await get(path).expect(403);
       await finishFirstNine(s, i);
-      await post(`evaluaciones/${s.quizzes[i]}/intentos`, envio(2)).expect(201);
+      await post(`evaluaciones/${s.quizzes[i]}/intentos`, envio(i === 4 ? FAIL : PASS)).expect(201);
     }
     const progress = app.get(AssessmentProgressPort, { strict: false });
     const context = { usuarioId: user.toHexString(), evaluacionId: exam.toHexString(), cursoId: s.course._id.toHexString(), moduloId: null, version: 1 };
-    expect((await progress.completedModules(context)).modulosCompletados).toEqual(s.modules.map((m) => m._id.toHexString()));
-    // Five modules completed (none approved) but no registered submission: still closed.
-    await get(path).expect(403);
+    expect((await progress.completedModules(context)).modulosCompletados).toEqual(s.modules.slice(0, 4).map((m) => m._id.toHexString()));
     const submission = jest.spyOn(app.get(ProjectsService, { strict: false }), 'hasValidSubmission').mockResolvedValue(true);
-    try { await get(path).expect(200); await get(path, otherAccess).expect(403); }
-    finally { submission.mockRestore(); }
+    try {
+      // Five modules completed and a submission, but the fifth was not passed.
+      await get(path).expect(403);
+      await post(`evaluaciones/${s.quizzes[4]}/intentos`, envio(PASS)).expect(201);
+      expect((await progress.completedModules(context)).modulosCompletados).toEqual(s.modules.map((m) => m._id.toHexString()));
+      await get(path).expect(200); await get(path, otherAccess).expect(403);
+    } finally { submission.mockRestore(); }
+    // Everything passed but no registered submission: still closed.
+    await get(path).expect(403);
   });
   const courseProgress = async (s: Scenario, token = access) => (await get(`cursos/${s.course._id}/progreso`, token).expect(200)).body;
   const today = () => localDate(new Date());
@@ -197,15 +211,15 @@ const scope = optionalMongoTestScope(process.env.LETHICS_IDENTITY_TEST_URI, 'ops
     await resetActivity();
     expect(await courseProgress(s)).toMatchObject({ estado: 'en_curso', porcentajeGlobal: 0, leccionesCompletadas: 0, totalLecciones: 50, fechaFinalizacion: null,
       racha: { diasActuales: 0, mejorRacha: 0, zonaHoraria: 'America/Mexico_City' } });
-    await finishFirstNine(s); await submit(s).expect(201);
+    await finishFirstNine(s); await submit(s, envio(FAIL)).expect(201);
     const view = await courseProgress(s);
     expect(view).toMatchObject({ porcentajeGlobal: 20, leccionesCompletadas: 10, racha: { diasActuales: 1, mejorRacha: 1 } });
     expect(view.modulos).toMatchObject([{ estado: 'completado', aprobado: false, simulador: true, leccionesCompletadas: 10 },
-      { estado: 'disponible', aprobado: false, simulador: false }, { estado: 'bloqueado' }]);
+      { estado: 'bloqueado', aprobado: false, simulador: false }, { estado: 'bloqueado' }]);
     await submit(s, envio(10)).expect(201);
     await post(`lecciones/${s.lessons[0][0]._id}/completar`).expect(200);
     await post(`simuladores/${s.simulator._id}/respuestas`, { version: 1, decision: 'Otra decisión.' }).expect(201);
-    expect((await courseProgress(s)).modulos[0]).toMatchObject({ aprobado: true, estado: 'completado' });
+    expect((await courseProgress(s)).modulos).toMatchObject([{ aprobado: true, estado: 'completado' }, { estado: 'disponible' }, { estado: 'bloqueado' }]);
     expect(await raw('actividad_diaria').find({ usuarioId: user }).toArray()).toMatchObject([{ fechaLocal: today(), zonaHoraria: 'America/Mexico_City', leccionesCompletadas: 10 }]);
     const stored = await raw('progreso_curso').find({ cursoId: s.course._id }).toArray();
     expect(stored).toMatchObject([{ usuarioId: user, porcentajeGlobal: 20, estado: 'en_curso', fechaFinalizacion: null, racha: { diasActuales: 1, mejorRacha: 1 } }]);
@@ -231,7 +245,7 @@ const scope = optionalMongoTestScope(process.env.LETHICS_IDENTITY_TEST_URI, 'ops
   it('el curso se completa con los cinco módulos y el examen aprobado, y conserva su fecha', async () => {
     const s = await scenario(5), exam = new Types.ObjectId();
     await raw('evaluaciones').insertOne({ _id: exam, ...assessmentFixture({ cursoId: s.course._id, moduloId: null, tipo: 'examen_final' }) });
-    for (let i = 0; i < 5; i++) { await finishFirstNine(s, i); await post(`evaluaciones/${s.quizzes[i]}/intentos`, envio(2)).expect(201); }
+    for (let i = 0; i < 5; i++) { await finishFirstNine(s, i); await post(`evaluaciones/${s.quizzes[i]}/intentos`, envio(PASS)).expect(201); }
     expect(await courseProgress(s)).toMatchObject({ estado: 'en_curso', porcentajeGlobal: 100, fechaFinalizacion: null });
     const submission = jest.spyOn(app.get(ProjectsService, { strict: false }), 'hasValidSubmission').mockResolvedValue(true);
     try {

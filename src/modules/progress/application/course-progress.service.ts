@@ -45,8 +45,10 @@ export class CourseProgressService {
       const records = await this.lessonStore.find(usuarioId, lessons.flat().map((l) => l._id));
       const completed = new Set(records.filter((r) => r.estado === 'completada').map((r) => r.leccionId.toHexString()));
       const done = new Set(active.filter((_, i) => moduleCompleted(lessons[i], completed)).map((m) => m._id.toHexString()));
-      const open = unlockedModules(modules, done);
-      const approved = new Set(quizResults.filter((r) => r.aprobado).map((r) => r.moduloId));
+      // Advancing needs the module completed and passed; "completado" alone still describes the lessons.
+      const approved = new Set([...quizResults.filter((r) => r.aprobado).map((r) => r.moduloId), ...await this.summaries.approvedModules(usuarioId, cursoId)]);
+      const passed = new Set([...done].filter((id) => approved.has(id)));
+      const open = unlockedModules(modules, passed);
 
       const items = active.map((m, i) => {
         const id = m._id.toHexString(), simulator = activityLesson(lessons[i], 'simulador');
@@ -57,9 +59,9 @@ export class CourseProgressService {
       const leccionesCompletadas = items.reduce((total, item) => total + item.leccionesCompletadas, 0);
       const racha = streak(await this.activity.days(usuarioId), localDate(new Date()));
 
-      // The course is completed with its five modules completed and the final exam passed; it never reverts.
+      // The course is completed with its five modules completed and passed, and the final exam passed; it never reverts.
       const previous = await this.summaries.find(usuarioId, cursoId);
-      const finished = previous?.estado !== 'completado' && done.size === COURSE_MODULES && await this.results.hasPassedFinalExam(userId, curso);
+      const finished = previous?.estado !== 'completado' && passed.size === COURSE_MODULES && await this.results.hasPassedFinalExam(userId, curso);
       const stored = await this.summaries.save(usuarioId, cursoId, {
         modulos: items.map(({ moduloId, estado, aprobado, simulador }) => ({ moduloId, estado, aprobado, simulador })),
         porcentajeGlobal: coursePercentage(leccionesCompletadas), racha,

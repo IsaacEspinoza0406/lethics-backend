@@ -23,6 +23,23 @@ export class CourseProgressStore {
     if (!COURSE_PROGRESS_STATES.includes(record.estado) || (record.estado === 'completado') !== (record.fechaFinalizacion instanceof Date)) throw new Error('Progreso de curso incompatible');
     return record;
   }
+  /** Modules the student already passed. Approval never reverts, so a stored one stays valid. */
+  async approvedModules(usuarioId: Types.ObjectId, cursoId: Types.ObjectId): Promise<Set<string>> {
+    const record = await this.find(usuarioId, cursoId);
+    return new Set((record?.modulos ?? []).filter((m) => m.aprobado === true).map((m) => m.moduloId.toHexString()));
+  }
+  /** Marks modules as passed. The assessment adapter reads this, because it cannot ask for quiz results itself. */
+  async recordApprovals(usuarioId: Types.ObjectId, cursoId: Types.ObjectId, moduloIds: readonly Types.ObjectId[]): Promise<void> {
+    const key = { usuarioId, cursoId };
+    const create = () => this.records.updateOne(key, { $setOnInsert: { modulos: [], porcentajeGlobal: 0, racha: { diasActuales: 0, mejorRacha: 0 }, estado: 'en_curso', fechaFinalizacion: null } }, { upsert: true, runValidators: true });
+    try { await create(); }
+    catch (error) { if ((error as { code?: unknown }).code !== 11000) throw error; await create(); }
+    for (const moduloId of moduloIds) {
+      const marked = await this.records.updateOne({ ...key, 'modulos.moduloId': moduloId }, { $set: { 'modulos.$.aprobado': true } }, { runValidators: true });
+      if (!marked.matchedCount) await this.records.updateOne({ ...key, 'modulos.moduloId': { $ne: moduloId } },
+        { $push: { modulos: { moduloId, estado: 'disponible', aprobado: true, simulador: false } } }, { runValidators: true });
+    }
+  }
   /** Saves the summary and, when `completed`, closes the course once, keeping the first completion date. */
   async save(usuarioId: Types.ObjectId, cursoId: Types.ObjectId, summary: Summary, completed: boolean) {
     const key = { usuarioId, cursoId };

@@ -4,6 +4,7 @@ import { lastValueFrom, of, throwError } from 'rxjs';
 import { AssessmentsController } from '../src/modules/assessments/presentation/assessments.controller';
 import { AUTHENTICATED_USER } from '../src/modules/auth/access-control';
 import { LessonBlock } from '../src/modules/learning/domain/learning';
+import { ModuleCompletionService } from '../src/modules/progress/application/module-completion.service';
 import { QuizModuleProgress } from '../src/modules/progress/application/quiz-module-progress';
 import { StoredAssessmentProgress } from '../src/modules/progress/application/stored-assessment-progress';
 import { coursePercentage } from '../src/modules/progress/domain/course-progress';
@@ -54,19 +55,33 @@ describe('QuizModuleProgress', () => {
   const course = courseFixture(), modules = [1, 2].map((orden) => moduleFixture(course._id, orden)), user = new Types.ObjectId().toHexString();
   const lessons = tenLessons(modules[0]._id);
   const results = { quizResults: jest.fn() }, content = { courseModules: jest.fn(), activeLessons: jest.fn() };
-  const store = { assertStorage: jest.fn(), assertCompletionStorage: jest.fn(), find: jest.fn(), markCompleted: jest.fn() }, completion = { completedModules: jest.fn() };
-  const service = () => new QuizModuleProgress(results as never, content as never, store as never, completion as never);
+  const store = { assertStorage: jest.fn(), assertCompletionStorage: jest.fn(), find: jest.fn(), markCompleted: jest.fn() }, completion = { passedModules: jest.fn() };
+  const summaries = { assertStorage: jest.fn(), approvedModules: jest.fn(), recordApprovals: jest.fn() };
+  const service = () => new QuizModuleProgress(results as never, content as never, store as never, completion as never, summaries as never);
 
   beforeEach(() => {
     jest.resetAllMocks();
     content.courseModules.mockResolvedValue(modules); content.activeLessons.mockResolvedValue(lessons);
-    store.find.mockResolvedValue([]); completion.completedModules.mockResolvedValue([]);
+    store.find.mockResolvedValue([]); completion.passedModules.mockResolvedValue([]); summaries.approvedModules.mockResolvedValue(new Set());
     results.quizResults.mockResolvedValue([{ moduloId: modules[0]._id.toHexString(), aprobado: false }]);
   });
 
   it('un intento reprobado completa la lección del cuestionario, y solo esa', async () => {
     await service().completedModules(user, course._id.toHexString());
     expect(store.markCompleted.mock.calls).toEqual([[{ usuarioId: new Types.ObjectId(user), leccionId: lessons[9]._id }, 0]]);
+  });
+  it('registra la aprobación una sola vez, aunque la lección ya estuviera completada', async () => {
+    store.find.mockResolvedValue([{ leccionId: lessons[9]._id, estado: 'completada' }]);
+    results.quizResults.mockResolvedValue([{ moduloId: modules[0]._id.toHexString(), aprobado: true }]);
+    await service().recordQuizLessons(user, course._id.toHexString());
+    expect(summaries.recordApprovals.mock.calls).toEqual([[new Types.ObjectId(user), course._id, [modules[0]._id]]]);
+    summaries.approvedModules.mockResolvedValue(new Set([modules[0]._id.toHexString()]));
+    await service().recordQuizLessons(user, course._id.toHexString());
+    expect(summaries.recordApprovals).toHaveBeenCalledTimes(1); expect(store.markCompleted).not.toHaveBeenCalled();
+  });
+  it('reprobar no registra aprobación', async () => {
+    await service().recordQuizLessons(user, course._id.toHexString());
+    expect(summaries.recordApprovals).not.toHaveBeenCalled();
   });
   it('no reescribe una lección ya completada ni escribe sin intentos', async () => {
     store.find.mockResolvedValue([{ leccionId: lessons[9]._id, estado: 'completada' }]);
@@ -88,14 +103,24 @@ describe('QuizModuleProgress', () => {
   ])('si %s, falla sin informar progreso', async (_name, arrange) => {
     arrange();
     await expect(service().completedModules(user, course._id.toHexString())).rejects.toThrow();
-    expect(completion.completedModules).not.toHaveBeenCalled();
+    expect(completion.passedModules).not.toHaveBeenCalled();
+  });
+});
+
+describe('Módulos aprobados', () => {
+  it('solo cuentan los completados que además están aprobados', async () => {
+    const [one, two, three] = ['a', 'b', 'c'].map((letter) => letter.repeat(24));
+    const summaries = { assertStorage: jest.fn(), approvedModules: jest.fn(async () => new Set([two, three])) };
+    const rule = new ModuleCompletionService({} as never, {} as never, summaries as never);
+    jest.spyOn(rule, 'completedModules').mockResolvedValue([one, two]);
+    await expect(rule.passedModules(one, two)).resolves.toEqual([two]);
   });
 });
 
 describe('StoredAssessmentProgress', () => {
   const course = courseFixture(), modules = [1, 2].map((orden) => moduleFixture(course._id, orden)), usuarioId = new Types.ObjectId().toHexString();
   const content = { module: jest.fn(), publishedCourse: jest.fn(), courseModules: jest.fn(), activeLessons: jest.fn() };
-  const completion = { completedModules: jest.fn() };
+  const completion = { passedModules: jest.fn() };
   const adapter = new StoredAssessmentProgress(content as never, completion as never);
   const context = (index = 0) => ({ usuarioId, evaluacionId: new Types.ObjectId().toHexString(), cursoId: course._id.toHexString(), moduloId: modules[index]._id.toHexString(), version: 1 });
   beforeEach(() => {
@@ -103,14 +128,14 @@ describe('StoredAssessmentProgress', () => {
     content.module.mockImplementation(async (id: Types.ObjectId) => modules.find((m) => m._id.equals(id)) ?? null);
     content.publishedCourse.mockResolvedValue(course); content.courseModules.mockResolvedValue(modules);
     content.activeLessons.mockImplementation(async (id: Types.ObjectId) => tenLessons(id));
-    completion.completedModules.mockResolvedValue([]);
+    completion.passedModules.mockResolvedValue([]);
   });
 
   it('abre el primer cuestionario sin consultar progreso y el segundo solo con el módulo 1 completado', async () => {
     await expect(adapter.isQuizAvailable(context(0))).resolves.toBe(true);
-    expect(completion.completedModules).not.toHaveBeenCalled();
+    expect(completion.passedModules).not.toHaveBeenCalled();
     await expect(adapter.isQuizAvailable(context(1))).resolves.toBe(false);
-    completion.completedModules.mockResolvedValue([modules[0]._id.toHexString()]);
+    completion.passedModules.mockResolvedValue([modules[0]._id.toHexString()]);
     await expect(adapter.isQuizAvailable(context(1))).resolves.toBe(true);
   });
   it.each([
@@ -125,7 +150,7 @@ describe('StoredAssessmentProgress', () => {
   it('un fallo de lectura o una configuración inválida lanza error, nunca un resultado', async () => {
     content.activeLessons.mockResolvedValue([]);
     await expect(adapter.isQuizAvailable(context())).rejects.toThrow();
-    completion.completedModules.mockRejectedValue(new Error('sin base'));
+    completion.passedModules.mockRejectedValue(new Error('sin base'));
     await expect(adapter.isQuizAvailable(context(1))).rejects.toThrow();
     await expect(adapter.completedModules({ ...context(), moduloId: null })).rejects.toThrow();
     await expect(adapter.isQuizAvailable({ ...context(), moduloId: 'x' })).rejects.toThrow();
@@ -133,7 +158,7 @@ describe('StoredAssessmentProgress', () => {
   it('un curso sin publicar no acredita módulos', async () => {
     content.publishedCourse.mockResolvedValue(null);
     await expect(adapter.completedModules({ ...context(), moduloId: null })).resolves.toEqual({ cursoId: course._id.toHexString(), modulosCompletados: [] });
-    expect(completion.completedModules).not.toHaveBeenCalled();
+    expect(completion.passedModules).not.toHaveBeenCalled();
   });
 });
 

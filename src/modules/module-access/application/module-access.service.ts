@@ -33,7 +33,7 @@ export class ModuleAccessService {
     // The first module is always open: it needs no progress, so it keeps working while progress is unavailable.
     if (module.orden === 1) return module;
     const open = await this.unlocked(userId, module.cursoId, modules);
-    if (!open.has(module._id.toHexString())) throw new ForbiddenException('Completa el módulo anterior para acceder a este módulo.');
+    if (!open.has(module._id.toHexString())) throw new ForbiddenException('Completa y aprueba el módulo anterior para acceder a este módulo.');
     return module;
   }
 }
