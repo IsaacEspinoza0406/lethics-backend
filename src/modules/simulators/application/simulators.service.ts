@@ -8,7 +8,7 @@ import { LessonProgressStore } from '../../progress/infrastructure/lesson-progre
 import { Simulator, SimulatorResponse, validSimulator, validSimulatorResponse } from '../domain/simulator';
 
 /**
- * Ethics simulators without AI: the answer is stored as `pendiente_ia` and no feedback is produced.
+ * Ethics simulators. The answer is stored as `pendiente_ia`; AI feedback is requested separately (FeedbackService).
  * Sending an answer completes the module's simulator lesson, in the same transaction.
  */
 @Injectable()
