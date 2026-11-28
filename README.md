@@ -2,7 +2,7 @@
 
 Lethics es una plataforma web educativa orientada al aprendizaje de ética profesional, principios, legislación y buenas prácticas en el desarrollo de software.
 
-Este repositorio contiene la API REST de Lethics: identidad y autenticación, seguridad, cuestionarios, examen final y entregas del proyecto. Estos servicios forman la base del recorrido educativo; su conexión con cursos y progreso, así como el almacenamiento de archivos, continúa pendiente de integración.
+Este repositorio contiene la API REST de Lethics: identidad y autenticación, seguridad, cuestionarios, examen final y entregas del proyecto. Estos servicios forman la base del recorrido educativo; la conexión con el progreso educativo continúa pendiente de integración.
 
 ## Acerca del proyecto
 
@@ -136,7 +136,7 @@ Los índices únicos de correo y hash de token tampoco se instalan al arrancar. 
 
 El núcleo de cuestionarios requiere además las colecciones `evaluaciones` e `intentos_evaluacion`, preparadas explícitamente. En intentos se declaran los índices `{ usuarioId: 1, solicitudId: 1 }` único y `{ usuarioId: 1, fecha: -1 }` para historial. No se instalan automáticamente ni los gestiona el instalador de índices de identidad. Sin el índice único compatible, el envío de respuestas permanece bloqueado.
 
-El módulo de proyectos requiere la colección aprobada `entregas_proyecto` y el índice único `{ usuarioId: 1, solicitudId: 1 }`. También necesita un adaptador de cursos con instrucciones, formatos, límites y política de reentregas explícitos. No se crean colecciones ni índices al arrancar; su preparación requiere autorización y revisión previa de datos.
+El módulo de proyectos requiere la colección aprobada `entregas_proyecto` y el índice único `{ usuarioId: 1, solicitudId: 1 }`. Usa el catálogo publicado de `cursos` y requiere `PROJECT_FILES_LOCAL_DIR` para guardar documentos durante el desarrollo. La [guía de integración](INTEGRACION_BACKEND_EDUCATIVO.md#almacenamiento-local) describe la ruta privada y sus permisos. No se crean colecciones ni índices al arrancar; su preparación requiere autorización y revisión previa de datos.
 
 Para consultar correo local sin destinatarios reales:
 
@@ -168,9 +168,10 @@ Las rutas implementadas utilizan el prefijo `/api/v1`:
 - `GET /intentos-evaluacion`: historial propio paginado, con filtros por evaluación/módulo/curso y orden por fecha o porcentaje.
 - `GET /intentos-evaluacion/:intentoId`: detalle de un intento propio.
 - `GET /cursos/:cursoId/proyecto`: instrucciones y política del proyecto mediante el contrato de cursos.
-- `POST /cursos/:cursoId/entregas-proyecto`: registro con `solicitudId` y `evidencias`; cada evidencia contiene `tipo: enlace` y `url`, o `tipo: archivo` y una `referencia` de almacenamiento confiable.
+- `POST /cursos/:cursoId/entregas-proyecto`: recibe `multipart/form-data` con `solicitudId`, un `documento` PDF o DOCX de hasta 10 000 000 bytes y `evidencias` opcionales como lista JSON de hasta tres enlaces HTTPS autorizados.
 - `GET /cursos/:cursoId/entregas-proyecto`: historial propio paginado de entregas.
 - `GET /entregas-proyecto/:entregaId`: detalle de una entrega propia.
+- `GET /entregas-proyecto/:entregaId/documento`: descarga privada del documento propio.
 
 Swagger en `/docs` permite explorar los contratos y muestra las operaciones de autenticación habilitadas por configuración. Una ruta implementada puede responder 503 si está deshabilitada o falta una protección obligatoria. Las respuestas de registro y recuperación no confirman la existencia de cuentas ni la entrega del correo.
 
@@ -210,9 +211,9 @@ La base de identidad y seguridad y el núcleo de cuestionarios están implementa
 
 El examen final exige completar los cinco módulos y registrar una entrega válida del proyecto, sin aprobación docente adicional. Sus tres intentos se controlan en MongoDB y no se reinician al publicar otra versión. Si faltan requisitos o se agotan los intentos, la consulta y un nuevo envío reciben 403; el listado no incluye el examen. El historial propio y los reintentos idempotentes de envíos ya confirmados siguen disponibles.
 
-El examen consulta entregas mediante un contrato interno del módulo de proyectos. Los adaptadores reales de cursos y progreso siguen pendientes: fallan cerrado con 503 y las pruebas usan fixtures explícitos. Registrar una entrega no habilita por sí solo el examen.
+El examen consulta entregas mediante un contrato interno del módulo de proyectos. La integración con el progreso real sigue pendiente y devuelve 503 mientras su proveedor no esté conectado. Registrar una entrega no habilita por sí solo el examen.
 
-Las entregas requieren una política del curso sin límites académicos predeterminados. Los enlaces se validan como referencias HTTPS de hosts autorizados, sin descargar ni certificar su contenido. No existe proveedor de archivos aprobado ni endpoint de carga: una referencia solo puede registrarse después de validarla con un almacenamiento confiable; el adaptador inicial lo rechaza. La disponibilidad educativa real depende de estos contratos y de preparar datos e índices.
+Cada proyecto admite una entrega inicial y dos reentregas con historial inmutable. El adaptador privado guarda un documento por entrega fuera de MongoDB durante el desarrollo. Los enlaces HTTPS se validan contra hosts autorizados sin acceder a contenido remoto. La disponibilidad educativa depende de preparar los datos e índices.
 
 La preparación para producción requiere definir el despliegue del frontend, SMTP, Origin/CORS, proxies, retención de sesiones y recuperación durable de los envíos de correo. Las pruebas locales no sustituyen estas decisiones. Los permisos administrativos todavía no están aprobados.
 
