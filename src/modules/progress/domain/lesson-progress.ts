@@ -26,6 +26,24 @@ export function requiredActivity(sections: readonly LessonBlock[]): 'simulador' 
   return undefined;
 }
 
+/** The only lesson that carries the activity. None, or several, means the module is misconfigured. */
+export function activityLesson<T extends { secciones: readonly LessonBlock[] }>(lessons: readonly T[], activity: 'simulador' | 'cuestionario'): T | undefined {
+  const found = lessons.filter((lesson) => requiredActivity(lesson.secciones) === activity);
+  return found.length === 1 ? found[0] : undefined;
+}
+
+export const LESSONS_PER_MODULE = 10;
+
+/**
+ * A module is completed when it holds its ten active lessons, with exactly one simulator and one quiz lesson,
+ * and the student completed all of them. An incomplete or misconfigured module never counts as completed.
+ * Completing is not approving: the quiz grade plays no part here.
+ */
+export function moduleCompleted(lessons: readonly Stored<{ secciones: readonly LessonBlock[] }>[], completed: ReadonlySet<string>): boolean {
+  return lessons.length === LESSONS_PER_MODULE && !!activityLesson(lessons, 'simulador') && !!activityLesson(lessons, 'cuestionario') &&
+    lessons.every((lesson) => completed.has(lesson._id.toHexString()));
+}
+
 const isDate = (value: unknown): value is Date => value instanceof Date && Number.isFinite(value.getTime());
 
 export function validLessonProgress(value: unknown): value is Stored<LessonProgress> {

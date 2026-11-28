@@ -3,7 +3,7 @@ import { Types } from 'mongoose';
 import { LearningContentService } from '../src/modules/learning/application/learning-content.service';
 import { LearningService } from '../src/modules/learning/application/learning.service';
 import { ModuleAccessService } from '../src/modules/module-access/application/module-access.service';
-import { ModuleProgressPort, UnintegratedModuleProgress } from '../src/modules/module-access/application/module-progress';
+import { ModuleProgressPort } from '../src/modules/module-access/application/module-progress';
 import { MAX_SECTIONS, unlockedModules, validBlock, validCourse, validLesson, validModule } from '../src/modules/learning/domain/learning';
 import { courseFixture, lessonFixture, moduleFixture, sampleBlocks } from './learning-fixtures';
 
@@ -181,17 +181,15 @@ describe('LearningService', () => {
     expect(error).toBeInstanceOf(ServiceUnavailableException);
     expect(JSON.stringify((error as ServiceUnavailableException).getResponse())).not.toMatch(/mongodb|secreto/);
   });
-  it('el proveedor de progreso por defecto responde 503', async () => {
-    await expect(new UnintegratedModuleProgress().completedModules(user, course._id.toHexString())).rejects.toBeInstanceOf(ServiceUnavailableException);
-  });
-  it('con el proveedor de progreso por defecto, el módulo 1 funciona y los siguientes responden 503', async () => {
+  it('si el progreso falla, el módulo 1 funciona y los siguientes responden 503', async () => {
     content.activeLessons.mockResolvedValue([lessonFixture(modules[0]._id, 1)]);
     content.activeLesson.mockResolvedValue(lessonFixture(modules[0]._id, 1));
     const contentService = content as unknown as LearningContentService;
-    const unintegrated = new LearningService(contentService, new ModuleAccessService(contentService, new UnintegratedModuleProgress()));
-    expect((await unintegrated.lessons(user, modules[0]._id.toHexString())).items).toHaveLength(1);
-    expect((await unintegrated.lesson(user, new Types.ObjectId().toHexString())).moduloId).toBe(modules[0]._id.toHexString());
-    await expect(unintegrated.lessons(user, modules[1]._id.toHexString())).rejects.toBeInstanceOf(ServiceUnavailableException);
+    const failing: ModuleProgressPort = { completedModules: async () => { throw new ServiceUnavailableException('Progreso no disponible.'); } };
+    const unavailable = new LearningService(contentService, new ModuleAccessService(contentService, failing));
+    expect((await unavailable.lessons(user, modules[0]._id.toHexString())).items).toHaveLength(1);
+    expect((await unavailable.lesson(user, new Types.ObjectId().toHexString())).moduloId).toBe(modules[0]._id.toHexString());
+    await expect(unavailable.lessons(user, modules[1]._id.toHexString())).rejects.toBeInstanceOf(ServiceUnavailableException);
   });
   it('el progreso de un estudiante no abre módulos a otro', async () => {
     const other = new Types.ObjectId().toHexString();

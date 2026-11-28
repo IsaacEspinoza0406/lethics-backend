@@ -3,7 +3,7 @@ import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Connection, Model, Types } from 'mongoose';
 import { LearningContentService } from '../../learning/application/learning-content.service';
 import { ModuleAccessService } from '../../module-access/application/module-access.service';
-import { requiredActivity } from '../../progress/domain/lesson-progress';
+import { activityLesson } from '../../progress/domain/lesson-progress';
 import { LessonProgressStore } from '../../progress/infrastructure/lesson-progress.store';
 import { Simulator, SimulatorResponse, validSimulator, validSimulatorResponse } from '../domain/simulator';
 
@@ -68,7 +68,9 @@ export class SimulatorsService {
       if (input.version !== simulator.version) throw new ConflictException('El caso cambió. Vuelve a cargarlo antes de responder.');
       await this.responseStorage();
       await this.progress.assertStorage(true);
-      const lessons = (await this.content.activeLessons(module._id)).filter((l) => requiredActivity(l.secciones) === 'simulador');
+      // Without exactly one destination lesson the answer could not complete it correctly, so nothing is saved.
+      const lesson = activityLesson(await this.content.activeLessons(module._id), 'simulador');
+      if (!lesson) throw new Error('Lección del simulador mal configurada');
       const record = { _id: new Types.ObjectId(), usuarioId, simuladorId: simulator._id, cursoId: module.cursoId, moduloId: module._id,
         version: simulator.version, decision: input.decision, fecha: new Date(), estadoIA: 'pendiente_ia' as const };
       const store = async () => {
@@ -76,7 +78,7 @@ export class SimulatorsService {
         try {
           await session.withTransaction(async () => {
             await this.responses.create([record], { session });
-            for (const lesson of lessons) await this.progress.markCompleted({ usuarioId, leccionId: lesson._id }, lesson.secciones.length - 1, session);
+            await this.progress.markCompleted({ usuarioId, leccionId: lesson._id }, lesson.secciones.length - 1, session);
           });
         } finally { await session.endSession(); }
       };

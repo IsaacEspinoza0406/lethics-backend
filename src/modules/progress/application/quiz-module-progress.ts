@@ -1,0 +1,53 @@
+import { Injectable } from '@nestjs/common';
+import { Types } from 'mongoose';
+import { AssessmentResultsPort, QuizResult } from '../../assessments/application/assessment-context';
+import { LearningContentService } from '../../learning/application/learning-content.service';
+import { Lesson, Stored } from '../../learning/domain/learning';
+import { ModuleProgressPort } from '../../module-access/application/module-progress';
+import { activityLesson } from '../domain/lesson-progress';
+import { LessonProgressStore } from '../infrastructure/lesson-progress.store';
+import { ModuleCompletionService } from './module-completion.service';
+
+const validResult = (value: unknown): value is QuizResult => {
+  const result = value as QuizResult;
+  return !!result && typeof result.moduloId === 'string' && /^[a-f\d]{24}$/.test(result.moduloId) && typeof result.aprobado === 'boolean';
+};
+
+/**
+ * Progress seen by module access. The quiz lesson is completed by any valid attempt, passed or not; the attempts
+ * belong to the assessment module and are only read through its results port. Any failure propagates: it is never
+ * turned into "no attempts".
+ */
+@Injectable()
+export class QuizModuleProgress extends ModuleProgressPort {
+  constructor(private readonly results: AssessmentResultsPort, private readonly content: LearningContentService,
+    private readonly store: LessonProgressStore, private readonly completion: ModuleCompletionService) { super(); }
+
+  /** Stores the quiz lesson of every module of the course where the student has a valid attempt. Safe to repeat. */
+  async recordQuizLessons(usuarioId: string, cursoId: string): Promise<void> {
+    const reported = await this.results.quizResults(usuarioId, cursoId);
+    if (!Array.isArray(reported) || !reported.every(validResult)) throw new Error('Contrato de resultados incompatible');
+    if (!reported.length) return;
+    const attempted = new Set(reported.map((r) => r.moduloId));
+    const modules = (await this.content.courseModules(new Types.ObjectId(cursoId))).filter((m) => m.activo && attempted.has(m._id.toHexString()));
+    const lessons: Stored<Lesson>[] = [];
+    for (const module of modules) {
+      const lesson = activityLesson(await this.content.activeLessons(module._id), 'cuestionario');
+      if (lesson) lessons.push(lesson);
+    }
+    const student = new Types.ObjectId(usuarioId);
+    await this.store.assertStorage(false);
+    const found = await this.store.find(student, lessons.map((l) => l._id));
+    const done = new Set(found.filter((r) => r.estado === 'completada').map((r) => r.leccionId.toHexString()));
+    const pending = lessons.filter((l) => !done.has(l._id.toHexString()));
+    if (!pending.length) return;
+    await this.store.assertStorage(true);
+    for (const lesson of pending) await this.store.markCompleted({ usuarioId: student, leccionId: lesson._id }, lesson.secciones.length - 1);
+  }
+
+  /** Records pending quiz lessons first, so unlocking does not depend on the submission hook having run. */
+  async completedModules(usuarioId: string, cursoId: string): Promise<readonly string[]> {
+    await this.recordQuizLessons(usuarioId, cursoId);
+    return this.completion.completedModules(usuarioId, cursoId);
+  }
+}

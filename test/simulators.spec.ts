@@ -78,6 +78,14 @@ describe('SimulatorsService', () => {
     await expect(send()).rejects.toBeInstanceOf(ForbiddenException);
     expect(responses.create).not.toHaveBeenCalled();
   });
+  it.each([
+    ['ninguna lección destino', [reading]],
+    ['varias lecciones destino', [activity, lessonFixture(module._id, 8, { secciones: [{ tipo: 'recurso', recurso: 'simulador' }] })]],
+  ])('con %s responde 503 sin guardar nada', async (_name, lessons) => {
+    content.activeLessons.mockResolvedValue(lessons);
+    await expect(send()).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(responses.create).not.toHaveBeenCalled(); expect(progress.markCompleted).not.toHaveBeenCalled();
+  });
   it('una carrera sobre el progreso repite la transacción una vez', async () => {
     progress.markCompleted.mockRejectedValueOnce(Object.assign(new Error('duplicado'), { code: 11000 }));
     await expect(send()).resolves.toMatchObject({ estadoIA: 'pendiente_ia' });
