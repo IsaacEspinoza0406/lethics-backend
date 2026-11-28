@@ -3,6 +3,7 @@ import { isIP } from 'node:net';
 import { Types } from 'mongoose';
 
 export interface ProjectPolicy {
+  archivoObligatorio?: boolean;
   maxEntregas: number; maxEnlaces: number; hostsEnlace: readonly string[];
   maxArchivos: number; formatosArchivo: readonly string[]; maxArchivoBytes: number;
 }
@@ -23,6 +24,7 @@ export const validText = (value: unknown, max: number): value is string => typeo
 const hasControl = (value: string) => [...value].some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
 export function canonicalLink(value: string): string {
   if (!validText(value, 2048) || /[\s\\]/.test(value) || hasControl(value)) throw new TypeError('Enlace inválido');
+  if (!/^https:\/\/[a-z\d.-]+(?::443)?(?=[/?#]|$)/i.test(value)) throw new TypeError('Enlace inválido');
   const url = new URL(value);
   if (url.href.length > 2048 || /%(?![a-f\d]{2})/i.test(value) || url.protocol !== 'https:' || url.username || url.password || url.port || url.hash || isIP(url.hostname.replace(/^\[|\]$/g, '')) ||
     !/^(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z]{2,}$/i.test(url.hostname) || /(?:^|\.)(?:localhost|local|internal)$/.test(url.hostname)) throw new TypeError('Enlace inválido');
@@ -32,6 +34,8 @@ export function canonicalLink(value: string): string {
 export function validPolicy(policy: ProjectPolicy): boolean {
   return Boolean(policy && Number.isSafeInteger(policy.maxEntregas) && policy.maxEntregas >= 1 && policy.maxEntregas <= 2147483647 &&
     [policy.maxEnlaces, policy.maxArchivos].every((n) => Number.isSafeInteger(n) && n >= 0 && n <= EVIDENCE_BOUND) &&
+    (policy.archivoObligatorio === undefined ||
+      (typeof policy.archivoObligatorio === 'boolean' && (!policy.archivoObligatorio || policy.maxArchivos === 1))) &&
     policy.maxEnlaces + policy.maxArchivos <= EVIDENCE_BOUND && policy.maxEnlaces + policy.maxArchivos > 0 &&
     Array.isArray(policy.hostsEnlace) && policy.hostsEnlace.length <= EVIDENCE_BOUND && (policy.maxEnlaces === 0 || policy.hostsEnlace.length > 0) &&
     policy.hostsEnlace.every((host) => typeof host === 'string' && canonicalLink(`https://${host}/`) === `https://${host}/`) &&
