@@ -60,9 +60,9 @@ El JSON adaptado contiene claves de calificación privadas para uso del servidor
 
 ## Política del proyecto y contratos pendientes
 
-La [guía de integración](../../INTEGRACION_BACKEND_EDUCATIVO.md) propone la traducción estructurada de PDF/DOCX, 10 MB, tres enlaces y dos reentregas. El JSON del curso no incluye todos los campos exigidos por ProjectPolicy: se conserva sin modificaciones. No se interpretan instrucciones o requisitos de texto libre como configuración ejecutable. Faltan cantidad máxima de archivos, hosts permitidos y precisión del límite en bytes, además de un servicio de cursos que autorice al estudiante y un almacenamiento confiable.
+La [guía de integración](../../INTEGRACION_BACKEND_EDUCATIVO.md#instrucciones-y-política-del-proyecto) recoge la política aprobada: un PDF o DOCX de hasta 10 000 000 bytes, hasta tres enlaces HTTPS autorizados y tres entregas totales. El catálogo conserva su forma. El proveedor de proyectos lee cursos publicados y valida el contenido estructurado sin interpretar sus instrucciones como reglas ejecutables.
 
-AssessmentContextPort compone AssessmentProgressPort con ProjectSubmissionPort; este último sí consulta entregas reales. AssessmentResultsPort expone resultados sin alterar progreso. Los proveedores de cursos/progreso permanecen en 503 hasta contar con implementaciones verificables: ni cargar el contenido ni registrar una entrega habilitan por sí solos el examen. No se añaden colecciones ni proveedores ficticios.
+AssessmentContextPort compone AssessmentProgressPort con ProjectSubmissionPort; este último sí consulta entregas reales. AssessmentResultsPort expone resultados sin alterar progreso. El proveedor de progreso permanece en 503 hasta conectarlo con Backend B. Registrar una entrega válida satisface el requisito de proyecto y el examen comprueba además el progreso. No se añaden colecciones ni proveedores ficticios.
 
 Los cinco simuladores se validan con `moduloId`, título, versión, contexto, consigna, modo y activo según el modelo documental. Su carga no implementa el motor, respuestas, IA, retroalimentación o progreso. No se cambian sus estados ni se conectan servicios inexistentes.
 

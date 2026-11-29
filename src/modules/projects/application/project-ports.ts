@@ -14,6 +14,8 @@ export interface VerifiedProjectFile extends ProjectOwner, FileMetadata {
  * References must be durable, immutable and reusable by technical retries of that owner.
  * No client MIME/size, arbitrary URLs/paths or expiring signed URLs may establish proof. */
 export abstract class ProjectFilePort {
+  store?(file: Readonly<VerifiedProjectFile>, bytes: Buffer): Promise<void>;
+  read?(owner: Readonly<ProjectOwner>, referencia: string): Promise<Buffer | null>;
   abstract verify(owner: Readonly<ProjectOwner>, referencia: string): Promise<VerifiedProjectFile | null>;
 }
 export abstract class ProjectSubmissionPort {

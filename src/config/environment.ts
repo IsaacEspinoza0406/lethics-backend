@@ -2,6 +2,9 @@ import * as Joi from 'joi';
 
 export const environmentSchema = Joi.object({
   NODE_ENV: Joi.string().valid('development', 'test', 'production').default('development'),
+  PROJECT_FILES_LOCAL_DIR: Joi.when('NODE_ENV', {
+    is: 'production', then: Joi.forbidden(), otherwise: Joi.string().trim().optional(),
+  }),
   PORT: Joi.number().port().default(3000),
   AUTH_HTTP_ENABLED: Joi.boolean().default(false),
   PASSWORD_RECOVERY_TTL_SECONDS: Joi.number().integer().min(60).max(900).multiple(60).default(900),
