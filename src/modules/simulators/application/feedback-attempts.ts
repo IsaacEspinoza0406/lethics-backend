@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 
 /** Calls to the AI provider a student may cause in a window, whether they succeed or not: protects the quota. */
 export const FEEDBACK_CALLS_PER_WINDOW = 5;
-export const FEEDBACK_WINDOW_MS = 10 * 60 * 1000;
+export const FEEDBACK_WINDOW_MS = 30 * 60 * 1000;
 
 /** Kept in memory: it applies per server instance and restarts empty. */
 @Injectable()
