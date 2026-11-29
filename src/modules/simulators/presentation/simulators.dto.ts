@@ -6,6 +6,10 @@ export class SimulatorParams {
   @ApiProperty({ description: 'ObjectId del simulador.' })
   @IsMongoId() simuladorId!: string;
 }
+export class AnswerParams {
+  @ApiProperty({ description: 'ObjectId de la respuesta al simulador.' })
+  @IsMongoId() respuestaId!: string;
+}
 export class SimulatorAnswerDto {
   @ApiProperty({ description: 'Versión del caso que se respondió, tal como se recibió.', minimum: 1 })
   @IsInt() @Min(1) @Max(2147483647) version!: number;

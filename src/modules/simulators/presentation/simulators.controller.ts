@@ -25,7 +25,7 @@ export class SimulatorsController {
   list(@CurrentUser() user: AuthenticatedUser, @Param() params: ModuleParams) { return this.service.list(user.id, params.moduloId); }
 
   @Post('simuladores/:simuladorId/respuestas') @Header('Cache-Control', 'no-store')
-  @ApiOperation({ summary: 'Envía una respuesta al caso.', description: 'Se conservan todas las respuestas. Queda como pendiente_ia, sin retroalimentación, y completa la lección del simulador. Cada envío crea una respuesta nueva.' })
+  @ApiOperation({ summary: 'Envía una respuesta al caso.', description: 'Se conservan todas las respuestas. Queda como pendiente_ia (la retroalimentación se pide aparte) y completa la lección del simulador. Cada envío crea una respuesta nueva.' })
   @ApiCreatedResponse({ description: `${answer}.` })
   @ApiResponse({ status: 409, description: 'La versión enviada ya no es la del caso.' })
   respond(@CurrentUser() user: AuthenticatedUser, @Param() params: SimulatorParams, @Body() body: SimulatorAnswerDto) { return this.service.respond(user.id, params.simuladorId, body); }
