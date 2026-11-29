@@ -1,6 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { DEFAULT_GEMINI_MODEL, GeminiFeedbackGenerator, SYSTEM_INSTRUCTION } from '../src/modules/simulators/infrastructure/gemini-feedback.generator';
+import { DEFAULT_GEMINI_MODEL, GENERAL_CRITERIA, GeminiFeedbackGenerator, SYSTEM_INSTRUCTION } from '../src/modules/simulators/infrastructure/gemini-feedback.generator';
 
 /** `fetch` is always replaced: these tests never reach Google and use a fake key. */
 describe('Conector de Gemini (sin llamadas reales)', () => {
@@ -40,6 +40,7 @@ describe('Conector de Gemini (sin llamadas reales)', () => {
     expect(Object.keys(body).sort()).toEqual(['contents', 'generationConfig', 'systemInstruction']);
     expect(Object.keys(body.generationConfig)).toEqual(['maxOutputTokens']);
     expect(body.systemInstruction.parts[0].text).toBe(SYSTEM_INSTRUCTION);
+    for (const criterion of GENERAL_CRITERIA) expect(SYSTEM_INSTRUCTION).toContain(criterion);
     expect(JSON.parse(body.contents[0].parts[0].text)).toEqual({ contexto: input.contexto, consigna: input.consigna, respuestaDelEstudiante: input.decision });
   });
 
@@ -51,12 +52,24 @@ describe('Conector de Gemini (sin llamadas reales)', () => {
   });
 
   it.each([
+    ['objeto con un texto', '{"retroalimentacion": "Primer párrafo."}', 'Primer párrafo.'],
+    ['bloque de código', '```json\n{"retroalimentacion": "Texto."}\n```', 'Texto.'],
+    ['objeto con varias partes', '{"bien": "Uno.", "considera": "Dos."}', 'Uno.\n\nDos.'],
+    ['texto normal con llaves dentro', 'Usa {datos} con cuidado.', 'Usa {datos} con cuidado.'],
+  ])('guarda solo el texto: %s', async (_name, written, expected) => {
+    http.mockImplementation(async () => reply(answer([{ text: written }])));
+    await expect(make().generate(input)).resolves.toMatchObject({ analisis: expected });
+  });
+
+  it.each([
     ['HTTP 429', async () => reply({ error: { message: `cuota de ${key}` } }, 429), 'HTTP 429'],
     ['red o tiempo agotado', async () => { throw new Error(`fallo con ${key}`); }, 'sin respuesta válida'],
     ['cuerpo ilegible', async () => new Response('<html>', { status: 200 }), 'sin respuesta válida'],
     ['bloqueado antes de generar', async () => reply({ promptFeedback: { blockReason: 'SAFETY' } }), 'sin candidato'],
     ['respuesta cortada', async () => reply({ candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text: 'A medias' }] } }] }), 'MAX_TOKENS'],
     ['texto vacío', async () => reply(answer([{ text: '   ' }])), 'texto vacío'],
+    ['JSON anidado', async () => reply(answer([{ text: '{"a": {"b": "c"}}' }])), 'formato inesperado'],
+    ['JSON incompleto', async () => reply(answer([{ text: '{"retroalimentacion": "A medias' }])), 'formato inesperado'],
   ])('falla sin filtrar contenido ni clave: %s', async (_name, response, reason) => {
     http.mockImplementation(response);
     const error = await make().generate(input).catch((e: unknown) => e) as Error;
